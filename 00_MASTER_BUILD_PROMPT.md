@@ -1,7 +1,7 @@
 # Master Prompt: Build the Production MVP for "Risk-Aware AI Development"
 
 ## Role & Context
-You are a Principal Full-Stack Software Architect and AI Systems Engineer. Build a complete, production-ready MVP web application for **Risk-Aware AI Development** (Slogan: *"Let AI Build. Let Risk Decide."*).
+You are a Principal Full-Stack Software Architect and AI Systems Engineer. Build a complete, production-ready MVP web application for **Risk-Aware AI Development** (Slogan: *"Let AI Build. Let Risk Decide."*), you need to develop the demo file (risk_aware_ai_development_mvp.tsx)
 
 Unlike a static UI prototype, this application must execute real requirement decomposition, deterministic + LLM-powered risk scoring, sandboxed code synthesis, automated verification testing, Git branch/PR generation, and cryptographic/RBAC human-in-the-loop approval gates.
 
