@@ -62,6 +62,14 @@ export interface PrismaLikeClient {
   project?: PrismaProjectDelegate;
   $connect?(): Promise<void>;
   $disconnect?(): Promise<void>;
+  /**
+   * Raw-query probe used by the governance runtime to test reachability
+   * (`SELECT 1`). Typed loosely on purpose: the generated client's real
+   * signature is generic (`$queryRawUnsafe<T>(…): PrismaPromise<T>`), so
+   * callers must cast through `unknown` rather than asserting directly
+   * (a direct assertion is rejected with TS2352 against generated types).
+   */
+  $queryRawUnsafe?(query: string, ...values: unknown[]): Promise<unknown>;
 }
 
 const RISK_LEVELS: readonly RiskLevel[] = ["LOW", "MEDIUM", "HIGH"];
