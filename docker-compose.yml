@@ -1,0 +1,41 @@
+# Local one-command dev stack for the Risk-Aware AI Development MVP.
+# Usage: docker compose up -d   (then: npm run prisma:migrate && npm run prisma:seed)
+services:
+  postgres:
+    image: postgres:16
+    container_name: raad-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: raad
+      POSTGRES_PASSWORD: raad
+      POSTGRES_DB: raad
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U raad -d raad"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7
+    container_name: raad-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  pgdata:
+  redisdata:
