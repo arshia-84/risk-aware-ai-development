@@ -26,7 +26,23 @@ The product requirements and task breakdown live in the repo root:
 See `PHASE_0_NOTES.md` for what was scaffolded, what was intentionally left
 out, known issues, and the next phase.
 
-## Stack (Phase 0)
+## Stack
+
+### Phase 1 — Risk Engine (this branch)
+
+- `lib/risk/scoring.ts` — 5 weighted dimensions (Data Sensitivity, Auth/AuthZ Impact,
+  Financial/Billing Exposure, Infra/Schema Mutation, External API Blast Radius)
+  → weighted composite 0–100, tiered LOW/MEDIUM/HIGH.
+- `lib/risk/policyEngine.ts` — deterministic overrides: payments/auth/RBAC (+ encryption,
+  oauth, sessions, Stripe, billing) pinned to HIGH with min 80 regardless of LLM score;
+  SQL/migrations/permissions/rate-limits/validation/webhooks forced ≥ MEDIUM.
+- `lib/risk/llm.ts` — requirement decomposition (OpenAI when `OPENAI_API_KEY` set;
+  deterministic keyword fallback otherwise), Zod-validated.
+- `lib/risk/pipeline.ts` — orchestrates parse → decompose → score → policy → aggregate.
+- `POST /api/projects/analyze` — Zod-validated JSON response.
+- `POST /api/projects/analyze/stream` — SSE stream of stage events + final result.
+
+### Phase 0 scaffold
 
 - **Next.js 15** (App Router) + **React 19** + **TypeScript (strict)**
 - **Tailwind CSS** + **PostCSS** + **Autoprefixer**
@@ -43,15 +59,26 @@ out, known issues, and the next phase.
 .
 ├─ docker-compose.yml        # Postgres 16 + Redis 7 (healthchecked, named volumes)
 ├─ .env.example              # copy to .env and fill in
+├─ lib/risk/                 # Risk Engine (Phase 1)
+│  ├─ types.ts               # shared types
+│  ├─ scoring.ts             # 5 weighted dims → composite 0-100 + tiers
+│  ├─ policyEngine.ts        # deterministic HIGH/MEDIUM overrides
+│  ├─ llm.ts                 # requirement decomposition (OpenAI + fallback)
+│  ├─ pipeline.ts            # parse → decompose → score → policy → aggregate
+│  └─ schema.ts              # Zod request/response contracts
 ├─ prisma/
 │  ├─ schema.prisma          # User / Project / TaskComponent / ApprovalAuditLog
 │  └─ seed.ts                # 1 admin + 1 security_reviewer + 1 sample project
+├─ tests/risk/               # Vitest unit tests (policy engine, scoring, pipeline)
 └─ src/
    ├─ app/
    │  ├─ layout.tsx  page.tsx  globals.css
-   │  └─ demo/page.tsx        # mounts the prototype demo
+   │  ├─ demo/page.tsx        # mounts the prototype demo
+   │  └─ api/projects/analyze/
+   │     ├─ route.ts          # POST /api/projects/analyze (JSON)
+   │     └─ stream/route.ts   # POST .../stream (SSE)
    └─ components/
-      └─ RiskAwareDemo.tsx    # prototype (moved from repo-root .tsx)
+      └─ RiskAwareDemo.tsx    # prototype UI (moved from repo-root .tsx)
 ```
 
 ## Local development
@@ -77,7 +104,14 @@ npm run prisma:seed         # runs prisma/seed.ts
 npm run dev                 # http://localhost:3000
 ```
 
-Visit `/` for the landing page and `/demo` for the prototype UI.
+Visit `/` for the landing page, `/demo` for the prototype UI (unchanged simulation),
+and call the API for real analysis:
+
+```bash
+curl -X POST http://localhost:3000/api/projects/analyze \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"Add Stripe payment processing with RBAC admin controls"}'
+```
 
 ## Useful scripts
 
@@ -86,6 +120,8 @@ Visit `/` for the landing page and `/demo` for the prototype UI.
 | `npm run dev` | Next.js dev server |
 | `npm run build` | Production build (also type-checks + lints) |
 | `npm run typecheck` | `tsc --noEmit` |
+| `npm run test` | Vitest unit tests (`tests/risk/`) |
+| `npm run test:watch` | Vitest watch mode |
 | `npm run lint` | `next lint` |
 | `npm run prisma:generate` | Generate Prisma client |
 | `npm run prisma:validate` | Validate `schema.prisma` (no network needed) |
@@ -95,5 +131,5 @@ Visit `/` for the landing page and `/demo` for the prototype UI.
 
 ## Status
 
-✅ Phase 0 scaffold complete. See `PHASE_0_NOTES.md` for verification results and
-the Phase 1 plan.
+✅ Phase 0 scaffold — see `PHASE_0_NOTES.md`.
+✅ Phase 1 Risk Engine — see `PHASE_1_NOTES.md`.

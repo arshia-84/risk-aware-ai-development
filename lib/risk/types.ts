@@ -1,0 +1,55 @@
+// Shared types for the Risk Engine (Phase 1).
+// Pure data — no runtime logic lives here.
+
+export type RiskLevel = "LOW" | "MEDIUM" | "HIGH";
+
+export interface RiskDimensions {
+  /** How sensitive the data involved is (0–100). */
+  dataSensitivity: number;
+  /** Impact of authentication / authorization weakening (0–100). */
+  authAuthzImpact: number;
+  /** Exposure to billing / money movement (0–100). */
+  financialBillingExposure: number;
+  /** Infra / schema mutation footprint (0–100). */
+  infraSchemaMutation: number;
+  /** Blast radius of external API calls (0–100). */
+  externalApiBlastRadius: number;
+}
+
+/** Weighted composite risk score components (0–100 each). */
+export interface DecomposedComponent {
+  id: string;
+  title: string;
+  domain: string;
+  affectedLayers: string[];
+  riskDimensions: RiskDimensions;
+  whyRisky: string;
+  whatCouldGoWrong: string;
+  recommendedAction: string;
+}
+
+/** A fully scored + policy-adjusted component, ready for the API response. */
+export interface AnalyzedComponent extends DecomposedComponent {
+  riskScore: number;
+  riskLevel: RiskLevel;
+  status: "PENDING";
+  /** Non-null when a deterministic policy rule pinned this component (e.g. HIGH). */
+  policyOverride: string | null;
+}
+
+export interface PipelineStage {
+  name: "parse" | "decompose" | "score" | "policy" | "aggregate";
+  status: "started" | "completed" | "failed";
+  message: string;
+}
+
+export interface AnalysisResult {
+  requestId: string;
+  prompt: string;
+  source: "llm" | "fallback";
+  components: AnalyzedComponent[];
+  overallRiskScore: number;
+  riskTier: RiskLevel;
+  highRiskCount: number;
+  stages: PipelineStage[];
+}
