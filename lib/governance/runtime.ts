@@ -98,9 +98,12 @@ async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRu
   let client: PrismaLikeClient | null = null;
   try {
     const { PrismaClient } = await import("@prisma/client");
-    const candidate = new PrismaClient() as PrismaLikeClient & {
-      $queryRawUnsafe?(query: string, ...values: unknown[]): Promise<unknown>;
-    };
+    // Cast through `unknown`: with a locally generated Prisma client the
+    // direct assertion to the structural `PrismaLikeClient` is rejected
+    // (TS2352 — the generated `$queryRawUnsafe<T>(…): PrismaPromise<T>`
+    // signature does not sufficiently overlap the loose structural type).
+    // `$queryRawUnsafe` is declared on `PrismaLikeClient` itself.
+    const candidate = new PrismaClient() as unknown as PrismaLikeClient;
     client = candidate;
     if (!candidate.$queryRawUnsafe) throw new Error("Prisma client has no $queryRawUnsafe (client not generated).");
     await withTimeout(candidate.$queryRawUnsafe("SELECT 1"), PRISMA_PROBE_TIMEOUT_MS);
