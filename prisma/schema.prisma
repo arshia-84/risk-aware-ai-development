@@ -1,0 +1,112 @@
+// Prisma schema for the Risk-Aware AI Development MVP.
+// Phase 0 scaffold: models match the spec in 00_MASTER_BUILD_PROMPT.md and
+// tasks 01-04. No application code depends on these yet (wired up in Phase 1+).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  developer
+  security_reviewer
+  admin
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum TaskStatus {
+  PENDING
+  RUNNING
+  BLOCKED_APPROVAL
+  APPROVED
+  REJECTED
+  COMPLETED
+  FAILED
+}
+
+enum Decision {
+  APPROVED
+  REJECTED
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  role      Role     @default(developer)
+  createdAt DateTime @default(now())
+
+  projects  Project[]          @relation("ProjectOwner")
+  approvals ApprovalAuditLog[] @relation("Approver")
+}
+
+model Project {
+  id               String   @id @default(cuid())
+  name             String
+  description      String?
+  repoUrl          String?
+  overallRiskScore Int      @default(0)
+  status           String   @default("ACTIVE")
+  ownerId          String
+  owner            User     @relation("ProjectOwner", fields: [ownerId], references: [id])
+  components       TaskComponent[]
+  createdAt        DateTime @default(now())
+
+  @@index([ownerId])
+}
+
+model TaskComponent {
+  id            String      @id @default(cuid())
+  projectId     String
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title         String
+  category      String
+  riskLevel     RiskLevel
+  riskScore     Int
+  status        TaskStatus  @default(PENDING)
+
+  // 5 weighted risk dimensions (Data Sensitivity, Auth/AuthZ Impact,
+  // Financial/Billing Exposure, Infra/Schema Mutation, External API Blast Radius).
+  dimensions    Json?
+  reasoning     String?
+  failureModes  String?
+  mitigations   String?
+  generatedCode String?
+  testOutput    String?
+  prUrl         String?
+
+  auditLogs ApprovalAuditLog[]
+  createdAt DateTime @default(now())
+
+  @@index([projectId])
+}
+
+model ApprovalAuditLog {
+  id                  String   @id @default(cuid())
+  taskId              String
+  task                TaskComponent @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actorId             String
+  actor               User     @relation("Approver", fields: [actorId], references: [id])
+  role                Role
+  decision            Decision
+  rationale           String?
+  // Acknowledged security controls + risk snapshot captured at approval time.
+  selectedMitigations Json?
+  riskSnapshot        Json?
+  // Tamper-evident hash chain (spec task 04).
+  prevHash            String
+  entryHash           String
+  createdAt           DateTime @default(now())
+
+  @@index([taskId])
+  @@index([actorId])
+}

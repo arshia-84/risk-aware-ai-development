@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+"use client";
+
+import { useState, useEffect, useRef, useMemo } from "react";
 import {
   ShieldAlert,
   ShieldCheck,
@@ -607,6 +609,7 @@ export default function App() {
     }, 550);
 
     return () => clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, analysisStep, prompt]);
 
   // Step 4: Start automated development for LOW-risk tasks only
