@@ -1,0 +1,95 @@
+// GET /api/projects/[id]/audit — compliance export (spec 04).
+//
+// Returns the project's approval decisions in chain order, plus a chain
+// verification result (self-integrity of the slice and linkage across the whole
+// ledger).
+//
+//   ?format=json (default) | csv
+//   Accept: text/csv also selects CSV.
+//
+// Authorization: `security_reviewer` or `admin` — the audit trail contains
+// reviewer identities and security posture. All roles authenticate first, so an
+// anonymous caller gets 401 rather than 403.
+
+import { NextResponse } from "next/server";
+import { resolveActor } from "@lib/auth/actor";
+import { authorizeAuditExport } from "@lib/auth/rbac";
+import { auditReportToCsv, buildAuditReport } from "@lib/governance/auditReport";
+import { auditFormatSchema } from "@lib/governance/requestSchema";
+import { getGovernanceRuntime } from "@lib/governance/runtime";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  const { id } = await context.params;
+
+  const actor = resolveActor(request);
+  if (!actor.ok) {
+    return NextResponse.json({ error: actor.message, code: actor.code }, { status: actor.status });
+  }
+
+  const authorization = authorizeAuditExport(actor.actor.role);
+  if (!authorization.allowed) {
+    return NextResponse.json(
+      { error: authorization.reason, code: "FORBIDDEN", requiredRoles: authorization.requiredRoles },
+      { status: 403 },
+    );
+  }
+
+  const url = new URL(request.url);
+  const requestedFormat = url.searchParams.get("format");
+  const format =
+    requestedFormat ??
+    (request.headers.get("accept")?.includes("text/csv") ? "csv" : "json");
+  const parsedFormat = auditFormatSchema.safeParse(format);
+  if (!parsedFormat.success) {
+    return NextResponse.json({ error: "format must be json or csv" }, { status: 400 });
+  }
+
+  const runtime = await getGovernanceRuntime();
+
+  try {
+    const entries = await runtime.ledger.listByProject(id);
+    const allEntries = await runtime.ledger.list();
+    const report = buildAuditReport({
+      projectId: id,
+      entries,
+      allEntries,
+      store: runtime.ledger.info,
+    });
+
+    if (parsedFormat.data === "csv") {
+      return new NextResponse(auditReportToCsv(report.entries), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="audit-${id.replace(/[^A-Za-z0-9._-]/g, "_")}.csv"`,
+          "Cache-Control": "no-store",
+          "X-Audit-Chain-Verified": String(report.chain.verified),
+          "X-Audit-Chain-Head": report.chain.headHash,
+        },
+      });
+    }
+
+    return NextResponse.json(
+      {
+        projectId: report.projectId,
+        generatedAt: report.generatedAt,
+        store: report.store,
+        chain: report.chain,
+        entries: report.entries,
+        exportedBy: { email: actor.actor.email, role: actor.actor.role },
+      },
+      { status: 200, headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error: "Unable to read the audit ledger",
+        detail: error instanceof Error ? error.message : String(error),
+      },
+      { status: 500 },
+    );
+  }
+}

@@ -87,6 +87,41 @@ function formatTime(): string {
   return now.toTimeString().slice(0, 8);
 }
 
+// ============================================================================
+// HUMAN GATE WIRING (Phase 3 — real governance endpoints)
+// ============================================================================
+
+/**
+ * Identities the demo can act as. The role is sent as a claim and re-checked
+ * server-side: RBAC lives in `lib/auth/rbac.ts`, never in this component.
+ */
+const REVIEWER_IDENTITIES = [
+  {
+    role: "security_reviewer",
+    email: "reviewer@example.com",
+    label: "Security Reviewer (reviewer@example.com)",
+  },
+  { role: "admin", email: "admin@example.com", label: "Admin (admin@example.com)" },
+  {
+    role: "developer",
+    email: "developer@example.com",
+    label: "Developer (developer@example.com) — expected 403",
+  },
+] as const;
+
+type DemoActorRole = (typeof REVIEWER_IDENTITIES)[number]["role"];
+
+const DEFAULT_GATE_RATIONALE =
+  "Reviewed the risk snapshot and recommended controls with the security team.";
+
+interface GateApiResponse {
+  code?: string;
+  error?: string;
+  entry?: { id?: string; entryHash?: string };
+  chain?: { verified?: boolean; checked?: number };
+  sideEffects?: { warnings?: string[] } | null;
+}
+
 /**
  * Generates the mandatory 7 core components across LOW, MEDIUM, and HIGH risk,
  * with subtle keyword-aware context enrichment so edits to the prompt feel responsive.
@@ -461,6 +496,13 @@ export default function App() {
     },
   ]);
 
+  // Phase 3 governance state: who is acting, which controls are acknowledged,
+  // and the rationale that will be written to the audit ledger.
+  const [actorRole, setActorRole] = useState<DemoActorRole>("security_reviewer");
+  const [acknowledged, setAcknowledged] = useState<Record<string, string[]>>({});
+  const [rationales, setRationales] = useState<Record<string, string>>({});
+  const [gateBusy, setGateBusy] = useState<Record<string, boolean>>({});
+
   const queueRef = useRef<string[]>([]);
   const processingRef = useRef(false);
 
@@ -644,44 +686,167 @@ export default function App() {
   };
 
   // Step 5: Approve or Reject HIGH-risk task
-  const handleApproveTask = (id: string) => {
+  //
+  // The gate is no longer simulated: the decision is POSTed to
+  // /api/tasks/[id]/approve|reject, which enforces RBAC, requires an
+  // acknowledged mitigation, and appends a hash-chained audit entry.
+  const gateIdentity =
+    REVIEWER_IDENTITIES.find((identity) => identity.role === actorRole) ??
+    REVIEWER_IDENTITIES[0];
+
+  const toggleMitigation = (taskId: string, mitigation: string) => {
+    setAcknowledged((prev) => {
+      const current = prev[taskId] ?? [];
+      const next = current.includes(mitigation)
+        ? current.filter((item) => item !== mitigation)
+        : [...current, mitigation];
+      return { ...prev, [taskId]: next };
+    });
+  };
+
+  const submitGateDecision = async (id: string, decision: "approve" | "reject") => {
     const task = components.find((c) => c.id === id);
-    if (!task) return;
+    if (!task || gateBusy[id]) return;
 
-    setComponents((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? { ...c, status: "BUILDING", progress: 20, approvedByHuman: true }
-          : c
-      )
-    );
-    pushLog(
-      "HUMAN_REVIEWER",
-      `Approved "${task.name}" — moved into AI development pipeline.`,
-      "success"
-    );
+    const selectedMitigations = acknowledged[id] ?? [];
+    if (decision === "approve" && selectedMitigations.length === 0) {
+      pushLog(
+        "HUMAN_REVIEWER",
+        `Blocked before the API call: acknowledge at least one mitigation to approve "${task.name}".`,
+        "danger"
+      );
+      return;
+    }
 
-    queueRef.current.push(id);
-    drainQueue();
+    const rationale =
+      (rationales[id] ?? DEFAULT_GATE_RATIONALE).trim() || DEFAULT_GATE_RATIONALE;
+
+    setGateBusy((prev) => ({ ...prev, [id]: true }));
+    try {
+      const response = await fetch(`/api/tasks/${encodeURIComponent(id)}/${decision}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-actor-email": gateIdentity.email,
+          "x-actor-role": gateIdentity.role,
+        },
+        body: JSON.stringify({ selectedMitigations, rationale }),
+      });
+
+      const payload = (await response.json().catch(() => null)) as GateApiResponse | null;
+
+      if (!response.ok) {
+        const reason = payload?.error ?? "request failed";
+        const code = payload?.code ? `${payload.code} · ` : "";
+        pushLog(
+          "HUMAN_REVIEWER",
+          `Governance API denied ${decision} for "${task.name}" (HTTP ${response.status}, ${code}${reason})`,
+          "danger"
+        );
+        return;
+      }
+
+      const entryHash = payload?.entry?.entryHash ?? "";
+      const chainVerified = payload?.chain?.verified === true;
+      pushLog(
+        "HUMAN_REVIEWER",
+        `${decision === "approve" ? "APPROVED" : "REJECTED"} "${task.name}" as ${
+          gateIdentity.role
+        } — audit #${payload?.entry?.id ?? "?"} · sha256 ${entryHash.slice(0, 12)}… · chain ${
+          chainVerified ? "VERIFIED" : "BROKEN"
+        }`,
+        decision === "approve" ? "success" : "danger"
+      );
+
+      for (const warning of payload?.sideEffects?.warnings ?? []) {
+        pushLog("RISK_ENGINE", warning, "warn");
+      }
+
+      if (decision === "approve") {
+        setComponents((prev) =>
+          prev.map((c) =>
+            c.id === id
+              ? { ...c, status: "BUILDING", progress: 20, approvedByHuman: true }
+              : c
+          )
+        );
+        setAcknowledged((prev) => ({ ...prev, [id]: [] }));
+        queueRef.current.push(id);
+        drainQueue();
+      } else {
+        queueRef.current = queueRef.current.filter((item) => item !== id);
+        setComponents((prev) =>
+          prev.map((c) =>
+            c.id === id
+              ? { ...c, status: "REJECTED", progress: 0, approvedByHuman: false }
+              : c
+          )
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      pushLog(
+        "HUMAN_REVIEWER",
+        `Governance API unreachable (${detail}) — "${task.name}" stays locked in the Human Gate.`,
+        "danger"
+      );
+    } finally {
+      setGateBusy((prev) => ({ ...prev, [id]: false }));
+    }
+  };
+
+  const handleApproveTask = (id: string) => {
+    void submitGateDecision(id, "approve");
   };
 
   const handleRejectTask = (id: string) => {
-    const task = components.find((c) => c.id === id);
-    if (!task) return;
+    void submitGateDecision(id, "reject");
+  };
 
-    queueRef.current = queueRef.current.filter((item) => item !== id);
-    setComponents((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? { ...c, status: "REJECTED", progress: 0, approvedByHuman: false }
-          : c
-      )
-    );
-    pushLog(
-      "HUMAN_REVIEWER",
-      `Rejected "${task.name}" — blocked from code generation & deployment.`,
-      "danger"
-    );
+  // Export the real audit ledger for the demo project (JSON summary or CSV file).
+  const handleExportAudit = async (format: "json" | "csv") => {
+    const url = `/api/projects/demo-project/audit${format === "csv" ? "?format=csv" : ""}`;
+    try {
+      const response = await fetch(url, {
+        headers: { "x-actor-email": gateIdentity.email, "x-actor-role": gateIdentity.role },
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        pushLog(
+          "HUMAN_REVIEWER",
+          `Audit export denied (HTTP ${response.status}) as ${gateIdentity.role}.`,
+          "danger"
+        );
+        return;
+      }
+
+      if (format === "csv") {
+        const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+        const href = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = href;
+        anchor.download = "demo-project-audit.csv";
+        anchor.click();
+        URL.revokeObjectURL(href);
+        pushLog("HUMAN_REVIEWER", "Audit CSV exported from /api/projects/demo-project/audit.", "info");
+        return;
+      }
+
+      const report = JSON.parse(text) as {
+        entries?: unknown[];
+        chain?: { verified?: boolean };
+      };
+      pushLog(
+        "HUMAN_REVIEWER",
+        `Audit ledger: ${report.entries?.length ?? 0} decision(s) · hash chain ${
+          report.chain?.verified ? "VERIFIED" : "BROKEN / TAMPERED"
+        }.`,
+        report.chain?.verified ? "success" : "danger"
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      pushLog("HUMAN_REVIEWER", `Audit export failed (${detail}).`, "danger");
+    }
   };
 
   const handleResetDemo = () => {
@@ -689,6 +854,9 @@ export default function App() {
     processingRef.current = false;
     setIsDeveloping(false);
     setActivePipelineId(null);
+    setAcknowledged({});
+    setRationales({});
+    setGateBusy({});
     setPrompt(DEFAULT_PROMPT);
     setComponents(buildSimulatedComponents(DEFAULT_PROMPT));
     setSelectedId("authentication");
@@ -1058,6 +1226,45 @@ export default function App() {
             </span>
           </div>
 
+          {/* Real governance wiring: identity selector + audit export */}
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-[#0b111c] px-3 py-2">
+            <UserCheck className="h-3.5 w-3.5 text-slate-400" />
+            <label htmlFor="actor-role" className="text-[11px] text-slate-400">
+              Acting as
+            </label>
+            <select
+              id="actor-role"
+              value={actorRole}
+              onChange={(e) => setActorRole(e.target.value as DemoActorRole)}
+              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 outline-none transition focus:border-cyan-500/60"
+            >
+              {REVIEWER_IDENTITIES.map((identity) => (
+                <option key={identity.role} value={identity.role}>
+                  {identity.label}
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] text-slate-500">
+              RBAC is enforced server-side by{" "}
+              <span className="font-mono text-slate-400">/api/tasks/[id]/approve|reject</span>{" "}
+              (developer → 403).
+            </span>
+            <div className="ml-auto flex items-center gap-1.5">
+              <button
+                onClick={() => handleExportAudit("json")}
+                className="rounded border border-slate-700 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+              >
+                Audit JSON
+              </button>
+              <button
+                onClick={() => handleExportAudit("csv")}
+                className="rounded border border-slate-700 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+              >
+                Audit CSV
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             {highRiskApprovalQueue.map((task) => (
               <div
@@ -1091,14 +1298,46 @@ export default function App() {
                   </div>
 
                   <div>
-                    <div className="mb-1 font-mono text-[10px] uppercase text-emerald-300">
-                      Recommended Security Measures
+                    <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[10px] uppercase text-emerald-300">
+                      <span>Recommended Security Measures</span>
+                      <span className="normal-case text-slate-500">acknowledge ≥ 1</span>
                     </div>
-                    <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-slate-400">
-                      {task.recommendedSecurityMeasures.map((m, idx) => (
-                        <li key={idx}>{m}</li>
-                      ))}
+                    <ul className="space-y-0.5">
+                      {task.recommendedSecurityMeasures.map((m, idx) => {
+                        const checked = (acknowledged[task.id] ?? []).includes(m);
+                        return (
+                          <li key={idx}>
+                            <label className="flex cursor-pointer items-start gap-2 rounded px-1 py-0.5 text-[11px] text-slate-300 transition hover:bg-slate-800/50">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleMitigation(task.id, m)}
+                                className="mt-0.5 h-3 w-3 shrink-0 accent-emerald-400"
+                              />
+                              <span>{m}</span>
+                            </label>
+                          </li>
+                        );
+                      })}
                     </ul>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor={`rationale-${task.id}`}
+                      className="mb-1 block font-mono text-[10px] uppercase text-slate-400"
+                    >
+                      Reviewer Rationale (written to the audit ledger)
+                    </label>
+                    <textarea
+                      id={`rationale-${task.id}`}
+                      rows={2}
+                      value={rationales[task.id] ?? DEFAULT_GATE_RATIONALE}
+                      onChange={(e) =>
+                        setRationales((prev) => ({ ...prev, [task.id]: e.target.value }))
+                      }
+                      className="w-full resize-none rounded-md border border-slate-800 bg-[#0b111c] px-2 py-1 text-[11px] text-slate-200 outline-none transition focus:border-cyan-500/50"
+                    />
                   </div>
                 </div>
 
@@ -1108,17 +1347,26 @@ export default function App() {
                     disabled={
                       task.status === "COMPLETED" ||
                       task.status === "BUILDING" ||
-                      task.status === "TESTING"
+                      task.status === "TESTING" ||
+                      gateBusy[task.id] ||
+                      (acknowledged[task.id] ?? []).length === 0
+                    }
+                    title={
+                      (acknowledged[task.id] ?? []).length === 0
+                        ? "Acknowledge at least one mitigation to enable approval"
+                        : undefined
                     }
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-200 border border-emerald-500/40 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Approve &amp; Queue
+                    {gateBusy[task.id] ? "Recording…" : "Approve & Queue"}
                   </button>
                   <button
                     onClick={() => handleRejectTask(task.id)}
                     disabled={
-                      task.status === "REJECTED" || task.status === "COMPLETED"
+                      task.status === "REJECTED" ||
+                      task.status === "COMPLETED" ||
+                      gateBusy[task.id]
                     }
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 border border-rose-500/35 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                   >
@@ -1126,6 +1374,9 @@ export default function App() {
                     Reject
                   </button>
                 </div>
+                <p className="mt-1.5 font-mono text-[10px] text-slate-500">
+                  POST /api/tasks/{task.id}/approve|reject · sha256 chain
+                </p>
               </div>
             ))}
           </div>

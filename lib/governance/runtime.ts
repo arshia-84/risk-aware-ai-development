@@ -1,0 +1,155 @@
+// Governance runtime wiring: which ledger/task store backs the approval
+// endpoints in the current process.
+//
+// Selection order:
+//   1. Prisma + PostgreSQL, when `DATABASE_URL` is set *and* the client
+//      connects (probed with `SELECT 1`);
+//   2. otherwise a deterministic local fallback: the demo task catalog plus a
+//      JSON-file audit ledger (`GOVERNANCE_AUDIT_STORE=file`, default) or an
+//      in-memory ledger (`GOVERNANCE_AUDIT_STORE=memory`, used by tests).
+//
+// The fallback exists because the sandbox has no PostgreSQL and cannot run
+// `prisma generate` (the engine CDN is blocked). It is *documented* and surfaced
+// by `GET /api/projects/[id]/audit`, which reports which store answered.
+//
+// Tests inject a runtime with `setGovernanceRuntime(...)`.
+
+import {
+  DEFAULT_LEDGER_PATH,
+  FileAuditLedgerStore,
+  InMemoryAuditLedgerStore,
+  type AuditLedgerStore,
+} from "../audit/store";
+import type { AuditStoreInfo, TaskDataSource } from "../audit/types";
+import { createPrismaAuditLedgerStore, type PrismaLikeClient } from "../audit/prismaStore";
+import type { DecisionSideEffects } from "./approvalService";
+import { createPrismaTaskRepository } from "./prismaTasks";
+import { createDevelopmentSideEffects } from "./sideEffects";
+import { DemoTaskRepository, type GovernanceTaskRepository } from "./tasks";
+
+export type PersistenceMode = "prisma" | "local-file" | "local-memory";
+
+export interface GovernanceRuntime {
+  tasks: GovernanceTaskRepository;
+  ledger: AuditLedgerStore;
+  sideEffects: DecisionSideEffects;
+  mode: PersistenceMode;
+  info(): GovernanceRuntimeInfo;
+}
+
+export interface GovernanceRuntimeInfo {
+  mode: PersistenceMode;
+  ledger: AuditStoreInfo;
+  taskSource: TaskDataSource;
+  note: string;
+}
+
+const PRISMA_PROBE_TIMEOUT_MS = 2_500;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function noteForMode(mode: PersistenceMode): string {
+  switch (mode) {
+    case "prisma":
+      return "Approvals are persisted to PostgreSQL via Prisma (`ApprovalAuditLog`).";
+    case "local-file":
+      return "PostgreSQL/Prisma is unavailable in this environment: approvals are persisted to a local JSON audit ledger (deterministic sandbox fallback).";
+    default:
+      return "In-memory audit ledger (tests only): entries are discarded when the process exits.";
+  }
+}
+
+/** Deterministic fallback runtime: demo catalog + local ledger. */
+export function createLocalGovernanceRuntime(env: NodeJS.ProcessEnv = process.env): GovernanceRuntime {
+  const storeMode = (env.GOVERNANCE_AUDIT_STORE ?? "file").trim().toLowerCase();
+  const mode: PersistenceMode = storeMode === "memory" ? "local-memory" : "local-file";
+  const ledger: AuditLedgerStore =
+    mode === "local-memory"
+      ? new InMemoryAuditLedgerStore()
+      : new FileAuditLedgerStore({ filePath: env.GOVERNANCE_AUDIT_LEDGER_PATH || DEFAULT_LEDGER_PATH });
+
+  return {
+    tasks: new DemoTaskRepository(),
+    ledger,
+    sideEffects: createDevelopmentSideEffects({ env }),
+    mode,
+    info: () => ({ mode, ledger: ledger.info, taskSource: "demo-catalog", note: noteForMode(mode) }),
+  };
+}
+
+async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRuntime | null> {
+  const databaseUrl = env.DATABASE_URL?.trim();
+  if (!databaseUrl) return null;
+
+  let client: PrismaLikeClient | null = null;
+  try {
+    const { PrismaClient } = await import("@prisma/client");
+    const candidate = new PrismaClient() as PrismaLikeClient & {
+      $queryRawUnsafe?(query: string, ...values: unknown[]): Promise<unknown>;
+    };
+    client = candidate;
+    if (!candidate.$queryRawUnsafe) throw new Error("Prisma client has no $queryRawUnsafe (client not generated).");
+    await withTimeout(candidate.$queryRawUnsafe("SELECT 1"), PRISMA_PROBE_TIMEOUT_MS);
+  } catch {
+    // No database (or no generated client): fall through to the local runtime.
+    await client?.$disconnect?.().catch(() => undefined);
+    return null;
+  }
+
+  const connected = client;
+  const ledger = createPrismaAuditLedgerStore(connected);
+  return {
+    tasks: createPrismaTaskRepository(connected),
+    ledger,
+    sideEffects: createDevelopmentSideEffects({ env }),
+    mode: "prisma",
+    info: () => ({ mode: "prisma", ledger: ledger.info, taskSource: "database", note: noteForMode("prisma") }),
+  };
+}
+
+/** Builds a runtime from the environment (Prisma when reachable, else local). */
+export async function createGovernanceRuntime(env: NodeJS.ProcessEnv = process.env): Promise<GovernanceRuntime> {
+  return (await createPrismaRuntime(env)) ?? createLocalGovernanceRuntime(env);
+}
+
+let runtimePromise: Promise<GovernanceRuntime> | null = null;
+let injectedRuntime: GovernanceRuntime | null = null;
+
+/** Test seam: force a runtime (pass `null` to restore environment discovery). */
+export function setGovernanceRuntime(runtime: GovernanceRuntime | null): void {
+  injectedRuntime = runtime;
+  runtimePromise = null;
+}
+
+export async function resetGovernanceRuntime(): Promise<void> {
+  if (runtimePromise) {
+    try {
+      const runtime = await runtimePromise;
+      await runtime.ledger.list().catch(() => undefined);
+    } catch {
+      // Ignore: the runtime failed to build and has nothing to release.
+    }
+  }
+  injectedRuntime = null;
+  runtimePromise = null;
+}
+
+export async function getGovernanceRuntime(env: NodeJS.ProcessEnv = process.env): Promise<GovernanceRuntime> {
+  if (injectedRuntime) return injectedRuntime;
+  if (!runtimePromise) runtimePromise = createGovernanceRuntime(env);
+  return runtimePromise;
+}
