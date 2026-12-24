@@ -59,9 +59,12 @@ export function parseMitigations(value: unknown): string[] {
     .filter(Boolean);
 }
 
-export function createPrismaTaskRepository(client: PrismaLikeClient): GovernanceTaskRepository {
+export function createPrismaTaskRepository(
+  client: PrismaLikeClient,
+): GovernanceTaskRepository & { prismaClient: PrismaLikeClient } {
   return {
     kind: "database",
+    prismaClient: client,
 
     async findTask(taskId: string): Promise<GovernanceTask | null> {
       const row = (await client.taskComponent.findUnique({ where: { id: taskId } })) as PrismaTaskRow | null;

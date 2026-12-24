@@ -28,6 +28,17 @@ export interface DecomposedComponent {
   recommendedAction: string;
 }
 
+export type ComponentCategory =
+  | "UI"
+  | "CRUD"
+  | "SECURITY"
+  | "DATA"
+  | "PAYMENTS"
+  | "API"
+  | "INFRASTRUCTURE"
+  | "QUALITY"
+  | "GENERAL";
+
 /** A fully scored + policy-adjusted component, ready for the API response. */
 export interface AnalyzedComponent extends DecomposedComponent {
   riskScore: number;
@@ -35,6 +46,12 @@ export interface AnalyzedComponent extends DecomposedComponent {
   status: "PENDING";
   /** Non-null when a deterministic policy rule pinned this component (e.g. HIGH). */
   policyOverride: string | null;
+  /** Phase 4 governance metadata (populated by the analyze API route). */
+  category?: ComponentCategory;
+  blastRadius?: string;
+  blastRadiusScore?: number;
+  potentialConsequences?: string[];
+  recommendedMitigations?: string[];
 }
 
 export interface PipelineStage {
@@ -46,6 +63,8 @@ export interface PipelineStage {
 export interface AnalysisResult {
   requestId: string;
   prompt: string;
+  projectId?: string;
+  persisted?: "database" | "local-registry" | "none";
   source: "llm" | "fallback";
   components: AnalyzedComponent[];
   overallRiskScore: number;

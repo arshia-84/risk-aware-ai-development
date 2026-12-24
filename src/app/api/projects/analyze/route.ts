@@ -2,55 +2,27 @@
 //
 // Analyzes a natural-language requirement prompt: decomposes it into atomic
 // components, computes the 5-dimension weighted risk score per component,
-// applies deterministic policy overrides (payment/auth/RBAC → pinned HIGH),
-// and returns a validated JSON payload.
+// applies deterministic policy overrides (payment/auth/RBAC -> pinned HIGH),
+// enriches governance metadata (blast radius, mitigations, consequences), and
+// persists/registers analyzed tasks for the Human Approval Gate.
 //
-// Request:  { "prompt": string, "projectId"?: string }
-// Response: { requestId, prompt, source, components[], overallRiskScore,
-//             riskTier, highRiskCount, stages[] }  — see lib/risk/schema.ts
+// Supports BOTH:
+//  - Standard JSON response (default)
+//  - Real-time SSE stream when `Accept: text/event-stream`, `?stream=true`,
+//    or `{ "stream": true }` is sent. Streams `stage`, `result`, `done`,
+//    and `error` events.
 //
-// Notes:
-//  - No LLM key required: falls back to the deterministic heuristic decomposition.
-//  - Stateless by design (no DB writes); wiring to Project/TaskComponent is Phase 3.
+// Request:  { "prompt": string, "projectId"?: string, "projectName"?: string, "stream"?: boolean }
+// Response: { requestId, prompt, projectId, persisted, source, components[],
+//             overallRiskScore, riskTier, highRiskCount, stages[] }
 
 import { NextResponse } from "next/server";
-import { analyzeResponseSchema, analyzeRequestSchema } from "@lib/risk/schema";
-import { runAnalysis } from "@lib/risk/pipeline";
+import { handleAnalyzeRequest } from "@lib/risk/analyzeEndpoint";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-
-  const parsed = analyzeRequestSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      {
-        error: "Invalid request",
-        issues: parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`),
-      },
-      { status: 400 },
-    );
-  }
-
-  try {
-    const result = await runAnalysis(parsed.data.prompt);
-    const validated = analyzeResponseSchema.parse(result);
-    return NextResponse.json(validated);
-  } catch (err) {
-    return NextResponse.json(
-      {
-        error: "Analysis failed",
-        detail: err instanceof Error ? err.message : String(err),
-      },
-      { status: 500 },
-    );
-  }
+  return handleAnalyzeRequest(req);
 }
 
 export async function GET() {

@@ -23,12 +23,29 @@ export const decomposedComponentSchema = z.object({
 
 export const riskLevelSchema = z.enum(["LOW", "MEDIUM", "HIGH"]);
 
+export const componentCategorySchema = z.enum([
+  "UI",
+  "CRUD",
+  "SECURITY",
+  "DATA",
+  "PAYMENTS",
+  "API",
+  "INFRASTRUCTURE",
+  "QUALITY",
+  "GENERAL",
+]);
+
 /** A scored + policy-adjusted component as returned by the API. */
 export const analyzedComponentSchema = decomposedComponentSchema.extend({
   riskScore: z.number().min(0).max(100),
   riskLevel: riskLevelSchema,
   status: z.literal("PENDING"),
   policyOverride: z.string().nullable(),
+  category: componentCategorySchema.optional(),
+  blastRadius: z.string().optional(),
+  blastRadiusScore: z.number().min(0).max(100).optional(),
+  potentialConsequences: z.array(z.string().min(1)).optional(),
+  recommendedMitigations: z.array(z.string().min(1)).optional(),
 });
 
 export const pipelineStageSchema = z.object({
@@ -40,11 +57,15 @@ export const pipelineStageSchema = z.object({
 export const analyzeRequestSchema = z.object({
   prompt: z.string().min(8).max(20_000).trim(),
   projectId: z.string().min(1).max(100).optional(),
+  projectName: z.string().min(1).max(200).optional(),
+  stream: z.boolean().optional(),
 });
 
 export const analyzeResponseSchema = z.object({
   requestId: z.string(),
   prompt: z.string(),
+  projectId: z.string().optional(),
+  persisted: z.enum(["database", "local-registry", "none"]).optional(),
   source: z.enum(["llm", "fallback"]),
   components: z.array(analyzedComponentSchema).min(1).max(12),
   overallRiskScore: z.number().min(0).max(100),
