@@ -2,8 +2,11 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  // Phase 0 scaffold only. Transpile / experimental flags for MVP features
-  // (monaco, bullmq worker, auth) will be added in later phases.
+  // Server-only packages are loaded with Node's resolver instead of being
+  // bundled. Required from Phase 3 on: the approval routes import the BullMQ
+  // queue (best-effort enqueue) and Prisma, and bullmq ships optional
+  // `@valkey/valkey-glide` imports that webpack tries to resolve.
+  serverExternalPackages: ["bullmq", "ioredis", "@prisma/client"],
 };
 
 export default nextConfig;
