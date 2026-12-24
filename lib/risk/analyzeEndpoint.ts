@@ -2,6 +2,7 @@
 // and `POST /api/projects/analyze/stream` (SSE).
 
 import { NextResponse } from "next/server";
+import { checkRateLimit, rateLimitExceededResponse, type RateLimitBucket } from "../security/rateLimit";
 import { getGovernanceRuntime } from "../governance/runtime";
 import { persistAnalyzedProject } from "../governance/persistAnalysis";
 import { enrichAnalysisComponents } from "./enrichment";
@@ -26,7 +27,16 @@ function formatSseEvent(event: string, data?: unknown): Uint8Array {
   return encoder.encode(`event: ${event}${payload}\n\n`);
 }
 
-export async function handleAnalyzeRequest(req: Request, options: { forceSse?: boolean } = {}): Promise<Response> {
+export async function handleAnalyzeRequest(
+  req: Request,
+  options: { forceSse?: boolean; rateLimitBucket?: RateLimitBucket } = {},
+): Promise<Response> {
+  // Rate limiting runs before any body parsing so abusive traffic is rejected
+  // cheaply (Phase 5). The dedicated SSE route passes `analyze-stream`.
+  const rateBucket: RateLimitBucket = options.rateLimitBucket ?? (options.forceSse ? "analyze-stream" : "analyze");
+  const rateLimit = await checkRateLimit(req, rateBucket);
+  if (!rateLimit.allowed) return rateLimitExceededResponse(rateLimit);
+
   let body: unknown;
   try {
     body = await req.json();

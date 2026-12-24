@@ -7,14 +7,17 @@ risk of each engineering task: **LOW** risk → full auto-build, **MEDIUM** →
 assisted (peer review), **HIGH** → human-gated approval before any code is
 generated or deployed.
 
-This repository is being built in phases. The scaffold, Risk Engine and autonomy
-pipeline are in place; **Phase 3 adds the governance layer** — RBAC-gated
-approval endpoints, an immutable hash-chained audit ledger, and a demo gate that
-calls them for real.
+Phases 0–4 delivered the scaffold, deterministic Risk Engine, autonomy
+pipeline, RBAC approval gate with hash-chained audit ledger, SSE analysis,
+Monaco diff viewer, approval/audit drawers, Octokit VCS policy, and UI polish.
+**Phase 5 (this change) hardens and packages it for launch**: Playwright
+end-to-end tests, API rate limiting + consistent Zod/error contracts,
+security headers/CSP, a health endpoint, a baseline Prisma migration,
+Dockerfile/compose deployment, and honest documentation of every remaining
+fallback. See `PHASE_5_NOTES.md` for the verification matrix and launch
+checklist, and `DEPLOYMENT.md` for operating the system.
 
 ## Spec files (source of truth — do not edit)
-
-The product requirements and task breakdown live in the repo root:
 
 - `00_MASTER_BUILD_PROMPT.md` — master MVP specification
 - `01_ARCHITECTURE_AND_DATABASE.md`
@@ -24,127 +27,101 @@ The product requirements and task breakdown live in the repo root:
 - `05_FRONTEND_DASHBOARD_AND_LIVE_TELEMETRY.md`
 - `06_DEPLOYMENT_AND_LAUNCH_CHECKLIST.md`
 
-See `PHASE_0_NOTES.md` for the scaffold, `PHASE_1_NOTES.md` for the Risk Engine,
-`PHASE_2_NOTES.md` for the autonomy pipeline, verification fallbacks, and local
-worker setup, and `PHASE_3_NOTES.md` for the governance layer, its RBAC model,
-the audit hash chain, and the sandbox persistence fallback.
+Phase notes: `PHASE_0_NOTES.md` … `PHASE_5_NOTES.md` in the repo root.
 
-## Stack
-
-### Phase 3 — Governance
-
-- `lib/auth/rbac.ts` — `developer | security_reviewer | admin`; only reviewers and
-  admins may decide on gated tasks, checked server-side on every mutating route.
-- `lib/auth/actor.ts` — actor resolution shim (dev headers) that fails closed in
-  production until NextAuth sessions land.
-- `POST /api/tasks/[id]/approve` — requires `security_reviewer`/`admin`, at least
-  one acknowledged recommended mitigation, and a rationale; records the decision.
-- `POST /api/tasks/[id]/reject` — same authorization rules; rationale required.
-- `lib/audit/hashChain.ts` — `prevHash`/`entryHash` sha256 chaining with
-  `verifyChain()` tamper detection (edits, deletions, reordering).
-- `lib/audit/store.ts` / `lib/audit/prismaStore.ts` — append-only ledger over
-  Prisma `ApprovalAuditLog`, with a documented JSON-file fallback when no database
-  is reachable.
-- `GET /api/projects/[id]/audit` — JSON compliance report (JSON/CSV) including a
-  chain verification result.
-
-### Phase 2 — Autonomy Pipeline
-
-- BullMQ/ioredis development and Human Approval Gate queues; Redis-backed task states.
-- LOW auto-generation/verification, MEDIUM reviewable diffs and peer-review state, HIGH interception before generation.
-- Structured code generation with guardrails and a deterministic offline mock; Docker/Vitest verification with offline Tree-sitter and optional Semgrep.
-
-### Phase 1 — Risk Engine
-
-- `lib/risk/scoring.ts` — 5 weighted dimensions (Data Sensitivity, Auth/AuthZ Impact,
-  Financial/Billing Exposure, Infra/Schema Mutation, External API Blast Radius)
-  → weighted composite 0–100, tiered LOW/MEDIUM/HIGH.
-- `lib/risk/policyEngine.ts` — deterministic overrides: payments/auth/RBAC (+ encryption,
-  oauth, sessions, Stripe, billing) pinned to HIGH with min 80 regardless of LLM score;
-  SQL/migrations/permissions/rate-limits/validation/webhooks forced ≥ MEDIUM.
-- `lib/risk/llm.ts` — requirement decomposition (OpenAI when `OPENAI_API_KEY` set;
-  deterministic keyword fallback otherwise), Zod-validated.
-- `lib/risk/pipeline.ts` — orchestrates parse → decompose → score → policy → aggregate.
-- `POST /api/projects/analyze` — Zod-validated JSON response.
-- `POST /api/projects/analyze/stream` — SSE stream of stage events + final result.
-
-### Phase 0 scaffold
-
-- **Next.js 15** (App Router) + **React 19** + **TypeScript (strict)**
-- **Tailwind CSS** + **PostCSS** + **Autoprefixer**
-- **ESLint** (`eslint-config-next`) + **Prettier** (`prettier-plugin-tailwindcss`)
-- **Prisma** + **PostgreSQL 16**
-- **BullMQ** + **ioredis** (Redis 7) — worker queue and task state
-- **Zod**, **Octokit**, **Monaco** (`@monaco-editor/react`), **Framer Motion**,
-  **NextAuth** (`next-auth`) — installed for later phases; not yet wired up
-- **lucide-react** — icons for the prototype demo UI
-
-## Project structure
+## Architecture overview
 
 ```
-.
-├─ docker-compose.yml        # Postgres 16 + Redis 7 (healthchecked, named volumes)
-├─ .env.example              # copy to .env and fill in
-├─ lib/risk/                 # Risk Engine (Phase 1)
-│  ├─ types.ts               # shared types
-│  ├─ scoring.ts             # 5 weighted dims → composite 0-100 + tiers
-│  ├─ policyEngine.ts        # deterministic HIGH/MEDIUM overrides
-│  ├─ llm.ts                 # requirement decomposition (OpenAI + fallback)
-│  ├─ pipeline.ts            # parse → decompose → score → policy → aggregate
-│  └─ schema.ts              # Zod request/response contracts
-├─ prisma/
-│  ├─ schema.prisma          # User / Project / TaskComponent / ApprovalAuditLog
-│  └─ seed.ts                # 1 admin + 1 security_reviewer + 1 sample project
-├─ lib/auth/                 # RBAC + actor resolution (Phase 3)
-├─ lib/audit/                # hash chain, ledger stores (Phase 3)
-├─ lib/governance/           # approval service, task repos, runtime wiring (Phase 3)
-├─ tests/                    # Vitest unit tests (risk, autonomy, governance)
-└─ src/
-   ├─ app/
-   │  ├─ layout.tsx  page.tsx  globals.css
-   │  ├─ demo/page.tsx        # mounts the prototype demo
-   │  └─ api/projects/analyze/
-   │     ├─ route.ts          # POST /api/projects/analyze (JSON)
-   │     └─ stream/route.ts   # POST .../stream (SSE)
-   └─ components/
-      └─ RiskAwareDemo.tsx    # prototype UI (moved from repo-root .tsx)
+Browser UI (Next.js/React, Monaco diff viewer, approval + audit drawers)
+   │  POST /api/projects/analyze (+ /stream SSE)        lib/risk/*      Risk Engine
+   │  POST /api/tasks/[id]/approve|reject|execute       lib/auth/*      RBAC + actor shim
+   │  GET  /api/projects/[id]/audit                     lib/audit/*     SHA-256 hash chain
+   │  GET  /api/vcs/status · POST /api/vcs/pull-request lib/vcs/*       Octokit policy
+   │  GET  /api/health · rate limiting · Zod contracts  lib/security/*  Phase 5 hardening
+   ▼
+Governance runtime (lib/governance/runtime.ts)
+   ├─ Prisma/PostgreSQL when DATABASE_URL is reachable  (production)
+   └─ documented local fallback: JSON-file (or in-memory) audit ledger
+        + analyzed-task registry (sandbox/demo mode)
+   ▼  on approval (best-effort, never fails the decision)
+BullMQ development queue (Redis) ──▶ Worker (src/workers/devWorker.ts)
+   codegen → Tree-sitter/Semgrep static checks → Docker sandbox tests
+   (each step reports PASS / FAIL / SKIPPED / ERROR honestly)
 ```
 
-## Local development
+Key invariants (all server-side, never client-trusted):
 
-Prerequisites: **Node 20+** (Node 22 recommended), **Docker** (for Postgres, Redis and isolated tests).
+- **HIGH tasks cannot execute or open PRs** until a `security_reviewer`/`admin`
+  approval exists in the append-only audit ledger (409 otherwise).
+- **Approvals require ≥1 acknowledged recommended mitigation + a rationale**,
+  recorded verbatim in the hash-chained ledger (`prevHash`/`entryHash`).
+- **VCS policy by tier**: LOW → ready PR, MEDIUM → draft PR (peer review),
+  HIGH → blocked until approved. PRs are never auto-merged; missing
+  `GITHUB_TOKEN` fails gracefully and explicitly.
+- **Verification never fakes PASS**: no Docker → sandbox tests `SKIPPED`,
+  no Semgrep → Semgrep `SKIPPED`, Tree-sitter runs offline.
+
+### Phase 5 hardening summary
+
+- **Rate limiting** (`lib/security/rateLimit.ts`) on analyze, analyze/stream,
+  task mutations, VCS, and audit routes: fixed-window per-IP buckets,
+  in-memory by default, Redis-backed via `RATE_LIMIT_STORE=redis` with
+  automatic in-memory fallback (and a loud log line) if Redis is down.
+  Exceeded → `429 { code: "RATE_LIMITED", retryAfterSeconds, … }` + headers.
+- **Zod validation on every route** (including the previously ad-hoc execute
+  route) with a consistent error contract: 400 `INVALID_INPUT/INVALID_JSON`,
+  401 missing actor, 403 RBAC, 404 unknown task, 409 gate conflicts,
+  429 rate limited, 500 `INTERNAL_ERROR`.
+- **Security headers/CSP** in `next.config.ts` (frame-ancestors `none`,
+  `nosniff`, referrer/permissions policies, HSTS; Monaco's jsdelivr host
+  explicitly allowed, plus an offline fallback viewer if the CDN is blocked).
+- **`GET /api/health`** liveness/readiness probe (no auth, no secrets):
+  reports `ok` only with database-backed governance, otherwise `degraded`
+  with per-dependency checks (database, persistence, redis, rate limit, VCS).
+- **Tree-sitter-in-standalone fix**: WASM grammars are now traced into the
+  standalone bundle (`outputFileTracingIncludes`) and resolved from disk —
+  previously webpack's `createRequire` stub made packaged executions report
+  Tree-sitter `ERROR`. Verified in the Docker layout (cwd = standalone root).
+
+## Quick start
+
+Prerequisites: **Node 20+** (22 recommended). Docker is optional (Postgres/
+Redis/sandbox); the no-Docker fallback below runs fully offline.
+
+### One-command (Docker for Postgres + Redis)
 
 ```bash
-# 1. Install dependencies
-npm install
-
-# 2. Start Postgres + Redis
-docker compose up -d
-
-# 3. Configure environment
-cp .env.example .env
-# (edit .env — defaults work for local docker compose)
-
-# 4. Create the database schema and seed sample data
-npm run prisma:migrate      # runs `prisma migrate dev`
-npm run prisma:seed         # runs prisma/seed.ts
-
-# 5. Run the dev server
-npm run dev                 # http://localhost:3000
+npm install --legacy-peer-deps   # legacy flag needed: pre-existing jest-dom/vitest peer conflict
+cp .env.example .env             # defaults work for local docker compose
+docker compose up -d             # Postgres 16 + Redis 7 (healthchecked)
+npm run prisma:migrate           # or: npx prisma migrate deploy
+npm run prisma:seed
+npm run dev                      # http://localhost:3000  (UI at / and /demo)
 ```
 
-Visit `/` for the landing page, `/demo` for the prototype UI (unchanged simulation),
-and call the API for real analysis:
+Full app+worker in containers instead of host `npm run dev`:
+`docker compose --profile full up --build -d` (see `DEPLOYMENT.md`).
+
+### No Docker (deterministic local fallback)
+
+```bash
+npm install --legacy-peer-deps
+cp .env.example .env
+npm run dev:local     # file audit ledger + offline sandbox + no queue side effects
+```
+
+With no database/Redis the app still runs end-to-end: approvals persist to
+`.governance/audit-ledger.json`, analyzed tasks live in a server-side
+registry, sandbox tests report `SKIPPED`. This is a demo mode, not a
+production data store — `/api/health` will say `degraded`.
+
+Try the API:
 
 ```bash
 curl -X POST http://localhost:3000/api/projects/analyze \
   -H 'Content-Type: application/json' \
   -d '{"prompt":"Add Stripe payment processing with RBAC admin controls"}'
-```
 
-Exercise the Phase 3 approval gate (see `PHASE_3_NOTES.md` for the full flow):
-
-```bash
 # A developer is refused (403) — RBAC is enforced server-side.
 curl -i -X POST http://localhost:3000/api/tasks/payment-integration/approve \
   -H 'Content-Type: application/json' \
@@ -160,29 +137,147 @@ curl -X POST http://localhost:3000/api/tasks/payment-integration/approve \
 # Export the hash-chained audit ledger (JSON, or ?format=csv).
 curl 'http://localhost:3000/api/projects/demo-project/audit?format=csv' \
   -H 'x-actor-email: reviewer@example.com' -H 'x-actor-role: security_reviewer'
+
+curl http://localhost:3000/api/health
 ```
 
-## Useful scripts
+## Environment variables
 
-| Script | Purpose |
-| --- | --- |
-| `npm run dev` | Next.js dev server |
-| `npm run build` | Production build (also type-checks + lints) |
-| `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | Vitest unit tests (`tests/risk/`, `tests/autonomy/`, `tests/governance/`) |
-| `npm run test:watch` | Vitest watch mode |
-| `npm run worker:dev` | Start the development queue consumer (see `PHASE_2_NOTES.md`) |
-| `npm run worker:enqueue -- LOW "task"` | Enqueue a local example task |
-| `npm run lint` | `next lint` |
-| `npm run prisma:generate` | Generate Prisma client |
-| `npm run prisma:validate` | Validate `schema.prisma` (no network needed) |
-| `npm run prisma:migrate` | Apply migrations |
-| `npm run prisma:seed` | Seed users + sample project |
-| `npm run db:up` / `db:down` | Start / stop docker compose services |
+See [`.env.example`](.env.example) for the annotated template (required vs
+optional marked inline). Summary:
+
+| Variable | Required in prod | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | ✅ | Postgres for Prisma. Unreachable → file-ledger fallback (reported). |
+| `REDIS_URL` | ✅ | BullMQ + trusted state + shared rate limits. Unreachable → side effects reported not-queued. |
+| `NEXTAUTH_SECRET`, `NEXTAUTH_URL` | ✅ once authN lands | Installed but **not yet wired** — see Known limitations. |
+| `GITHUB_TOKEN`, `GITHUB_REPO` | Only for live PRs | Unset/placeholder → explicit `GITHUB_TOKEN_MISSING`. |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional | Unset/placeholder → deterministic offline fallbacks. |
+| `GOVERNANCE_TRUST_ACTOR_HEADERS` | Must stay `false` in prod | Demo header-trust shim; production fails closed (501) without it until NextAuth lands. |
+| `GOVERNANCE_AUDIT_STORE`, `GOVERNANCE_AUDIT_LEDGER_PATH`, `GOVERNANCE_ENQUEUE` | Optional | Fallback ledger + post-approval queue behaviour. |
+| `SANDBOX_MODE`, `SANDBOX_DOCKER_IMAGE`, `SANDBOX_NODE_MODULES`, `SEMGREP_ENABLED` | Optional | Sandbox verification behaviour. |
+| `RATE_LIMIT_*` | Recommended | Store (`memory`/`redis`), per-bucket limits, `RATE_LIMIT_TRUST_PROXY_HEADERS` behind your platform proxy. |
+
+## Testing
+
+```bash
+npm test                 # Vitest: unit + governance + API-route + jsdom component tests (incl. tests/e2e)
+npm run test:watch       # Vitest watch mode
+npm run typecheck        # tsc --noEmit
+npm run lint             # next lint
+npm run build            # production build (standalone output)
+npm run verify           # typecheck + lint + test + build in one go
+```
+
+### End-to-end (Playwright)
+
+```bash
+# 1) Install the browser (one-time; needs network access to the Playwright CDN)
+npx playwright install chromium
+
+# 2) API-project E2E against the real production server (no browser needed
+#    for this project — it drives the identical 5-step flow over HTTP):
+npm run test:e2e
+
+# 3) Full browser UI flow (requires step 1):
+npm run test:e2e:ui
+npm run test:e2e:all     # both projects
+```
+
+What is covered:
+
+- `e2e/api/full-flow.spec.ts` — analyze → tiers (LOW/MEDIUM/HIGH) → HIGH
+  execute 409 → developer approve 403 → approve without mitigation 400 →
+  approve with mitigation+rationale → audit `chain.verified=true` → execute
+  (sandbox honestly `SKIPPED` offline) → VCS `GITHUB_TOKEN_MISSING`; plus
+  SSE streaming and `/api/health`.
+- `e2e/api/negative-paths.spec.ts` — 403 developer, 409 gate, 400
+  no-mitigation, 401 anonymous, 404 unknown task, 400 invalid bodies,
+  429 rate limiting.
+- `e2e/ui/full-flow.spec.ts` — the same flow through the browser UI
+  (approval drawer, mitigation checkbox, chain-verified badge, diff viewer,
+  GitHub notice) plus the developer-403 drawer path.
+- `tests/e2e/fullFlow.test.ts` — the identical flow in-process through the
+  real route handlers (runs everywhere via `npm test`, no server/browser —
+  useful in restricted sandboxes where the Playwright browser download is
+  blocked; the Phase 5 sandbox verified the flow this way plus the
+  Playwright `api` project, and recorded the browser-download block in
+  `PHASE_5_NOTES.md`).
+
+The Playwright config builds and starts the production standalone server on
+port 3100 with a deterministic credential-free environment (in-memory
+ledger, offline sandbox, rate-limit proxy trust for per-test IPs).
+
+Other scripts: `npm run prisma:generate|validate|migrate|seed`,
+`npm run db:up|db:down`, `npm run worker:dev`,
+`npm run worker:enqueue -- LOW "task prompt"`, `npm run dev:local`.
+
+## Deployment
+
+Production topology (Vercel web + managed Postgres/Redis + separate worker,
+or single-host Docker Compose `full` profile), env matrix, monitoring, and
+rollback: see [`DEPLOYMENT.md`](DEPLOYMENT.md). Container images:
+`Dockerfile` targets `runner` (Next standalone, port 3000) and `worker`
+(BullMQ consumer).
+
+## Known limitations (Phase 5)
+
+- **No real authentication yet.** `next-auth` is installed but no provider/
+  session route is wired; `lib/auth/actor.ts` resolves `x-actor-*` headers
+  (dev/demo shim) and fails closed with 501 in production unless
+  `GOVERNANCE_TRUST_ACTOR_HEADERS=true`. Closing this gap is itemised in
+  `PHASE_5_NOTES.md` — it is the launch blocker for any public deployment.
+- **Database/queue fallbacks are demo-grade.** Without reachable Postgres the
+  audit ledger is a local JSON file (loaded once per process — tampering is
+  detected on restart/fresh load, and chain verification runs on every
+  export); without Redis, post-approval jobs are reported not-queued.
+  Live `prisma migrate deploy` + seed and the live Redis/BullMQ worker path
+  still need a first run against real infrastructure (baseline migration is
+  committed at `prisma/migrations/20261224000000_init`; verify with
+  `prisma migrate diff` on first contact — see `PHASE_5_NOTES.md`).
+- **Sandbox/SCA verification is environment-dependent.** Docker sandbox tests
+  and Semgrep run only where Docker/the CLI exist; otherwise they report
+  `SKIPPED` with a reason (Tree-sitter runs offline everywhere). Nothing
+  reports a fabricated PASS.
+- **GitHub PR creation needs a real token + repo.** Without them the API
+  returns explicit `GITHUB_TOKEN_MISSING` / invalid-target responses.
+- **Rate limiting is per-instance in memory mode**; use
+  `RATE_LIMIT_STORE=redis` for multi-instance deployments, and only enable
+  `RATE_LIMIT_TRUST_PROXY_HEADERS` behind a proxy that overwrites
+  `x-forwarded-for`.
+- **CSP allows `'unsafe-inline'/'unsafe-eval'`** (Next.js bootstrap + Monaco
+  workers) and Monaco's jsdelivr CDN; tighten with nonce-based CSP behind a
+  proxy when convenient. If the CDN is unreachable the UI falls back to a
+  local read-only diff viewer.
+- In-memory registries (analyzed tasks, execution artifact cache) are
+  single-process; the Prisma-backed paths are the production answer.
+
+## Project structure
+
+```
+.
+├─ docker-compose.yml        # Postgres 16 + Redis 7 (+ app/worker under --profile full)
+├─ Dockerfile                # runner (standalone web) + worker targets
+├─ .env.example              # every variable, required vs optional annotated
+├─ DEPLOYMENT.md             # topology, env matrix, monitoring, rollback
+├─ playwright.config.ts      # E2E: api (HTTP) + ui (browser) projects
+├─ e2e/                      # Playwright specs (api/, ui/)
+├─ lib/
+│  ├─ risk/                  # Risk Engine: scoring, policy overrides, SSE analyze
+│  ├─ autonomy/ queue/ sandbox/ ai/   # pipeline, BullMQ, Tree-sitter/Semgrep/Docker checks
+│  ├─ auth/ audit/ governance/       # RBAC, hash chain, approval service, runtime wiring
+│  ├─ vcs/github.ts         # Octokit PR policy (LOW ready / MEDIUM draft / HIGH gated)
+│  └─ security/             # Phase 5: rate limiting, HTTP error contract
+├─ prisma/                   # schema + baseline migration + seed
+├─ src/app/api/              # analyze(+stream), tasks approve/reject/execute,
+│                            # projects/[id]/audit, vcs/*, health
+├─ src/components/           # workspace UI, Monaco CodeDiff, Approval/Audit drawers
+└─ tests/                    # Vitest unit/component/API + security + e2e suites
+```
 
 ## Status
 
-✅ Phase 0 scaffold — see `PHASE_0_NOTES.md`.
-✅ Phase 1 Risk Engine — see `PHASE_1_NOTES.md`.
-✅ Phase 2 Autonomy Pipeline — see `PHASE_2_NOTES.md`.
-✅ Phase 3 Governance — see `PHASE_3_NOTES.md`.
+✅ Phase 0 scaffold · ✅ Phase 1 Risk Engine · ✅ Phase 2 Autonomy Pipeline ·
+✅ Phase 3 Governance (RBAC + hash-chain audit) · ✅ Phase 4 Frontend & VCS ·
+✅ Phase 5 Hardening & Launch (this change — see `PHASE_5_NOTES.md` for what
+is production-ready vs documented fallback, and the launch checklist).

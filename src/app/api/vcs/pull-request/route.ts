@@ -16,6 +16,8 @@ import { getCachedTaskExecution } from "@lib/autonomy/artifactCache";
 import { getLatestTaskDecision } from "@lib/governance/auditLookup";
 import { findStoredTaskDetail } from "@lib/governance/demoCatalog";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
+import { internalErrorResponse } from "@lib/security/http";
+import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 import type { RiskLevel } from "@lib/risk/types";
 import {
   createTaskPullRequest,
@@ -62,6 +64,9 @@ function verificationFromCache(value: string | undefined): VerificationState | u
 }
 
 export async function POST(request: Request) {
+  const rateLimit = await checkRateLimit(request, "vcs");
+  if (!rateLimit.allowed) return rateLimitExceededResponse(rateLimit);
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();
@@ -86,6 +91,7 @@ export async function POST(request: Request) {
     );
   }
 
+  try {
   const body = parsed.data;
   const runtime = await getGovernanceRuntime();
   const repoTask = await runtime.tasks.findTask(body.taskId).catch(() => null);
@@ -233,4 +239,7 @@ export async function POST(request: Request) {
           : 200; // missing_token is an explicit, graceful domain response
 
   return NextResponse.json(result, { status: statusCode });
+  } catch (error) {
+    return internalErrorResponse("POST /api/vcs/pull-request", error);
+  }
 }

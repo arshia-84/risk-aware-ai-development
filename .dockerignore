@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+.gitignore
+.governance
+test-results
+playwright-report
+coverage
+.env
+.env*.local
+*.log
+README.md
+PHASE_*_NOTES.md

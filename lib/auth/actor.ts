@@ -1,8 +1,15 @@
 // Actor resolution for governance endpoints (sandbox authentication shim).
 //
-// Phase 4 wires NextAuth/Auth.js sessions. Until then this module resolves the
-// acting user from explicit request headers so the RBAC + audit pipeline can be
-// exercised end-to-end:
+// PHASE 5 STATUS — real authentication is still NOT wired (known gap, see
+// PHASE_5_NOTES.md "Closing the authN gap" for the exact remaining work):
+// `next-auth` is installed but there is no `[...nextauth]` route and no
+// session is ever read. To close the gap: (1) add the NextAuth route +
+// provider (NextAuth itself, or Clerk via its SDK), (2) map the session to
+// `{ email, role }` from the persisted `User.role`, (3) make this resolver
+// read the server session instead of headers, and (4) delete the header
+// trust path below. Until then this module resolves the acting user from
+// explicit request headers so the RBAC + audit pipeline can be exercised
+// end-to-end:
 //
 //   x-actor-email: reviewer@example.com
 //   x-actor-role:  security_reviewer

@@ -24,6 +24,8 @@ export default defineConfig({
             "tests/governance/**/*.test.ts",
             "tests/vcs/**/*.test.ts",
             "tests/api/**/*.test.ts",
+            "tests/security/**/*.test.ts",
+            "tests/e2e/**/*.test.ts",
           ],
           globals: false,
         },
