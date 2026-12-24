@@ -1,396 +1,224 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo } from "react";
+// Risk-Aware AI Development — Live Workspace UI (Phase 4)
+//
+// Wired directly to real backend APIs (no hardcoded simulated components):
+//   - POST /api/projects/analyze       (SSE streaming + JSON fallback)
+//   - POST /api/tasks/[id]/execute     (real Phase 2 codegen + static check + sandbox + diff)
+//   - POST /api/tasks/[id]/approve     (via ApprovalDrawer)
+//   - POST /api/tasks/[id]/reject      (via ApprovalDrawer)
+//   - GET  /api/projects/[id]/audit    (chain-verified SHA-256 ledger + JSON/CSV export)
+//   - GET  /api/vcs/status             (reports GITHUB_TOKEN configuration explicitly)
+//   - POST /api/vcs/pull-request       (Octokit PR policy: LOW ready / MEDIUM draft / HIGH gated)
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronRight,
+  Cpu,
+  Download,
+  ExternalLink,
+  FileCheck2,
+  GitPullRequest,
+  Info,
+  Layers,
+  Lock,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Shield,
   ShieldAlert,
   ShieldCheck,
-  Shield,
-  Cpu,
-  Play,
-  RotateCcw,
-  CheckCircle2,
-  XCircle,
-  Lock,
-  Code2,
-  Terminal,
   Sparkles,
-  ChevronRight,
-  AlertTriangle,
+  Terminal,
   UserCheck,
-  Activity,
-  Layers,
-  Info,
 } from "lucide-react";
+import { AnalysisScanner } from "@/components/analysis/AnalysisScanner";
+import { RadialRiskGauge } from "@/components/analysis/RadialRiskGauge";
+import {
+  ApprovalDrawer,
+  DEFAULT_REVIEWER_IDENTITIES,
+  type ApprovalDecisionEvent,
+} from "@/components/governance/ApprovalDrawer";
+import { AuditLedgerDrawer } from "@/components/governance/AuditLedgerDrawer";
+import { CodeDiff, type CodeDiffFile } from "@/components/editor/CodeDiff";
+import {
+  ApiClientError,
+  analyzeProjectStream,
+  executeTaskApi,
+  fetchProjectAuditApi,
+  fetchProjectAuditCsvApi,
+  fetchVcsStatusApi,
+  requestTaskPullRequestApi,
+} from "@/lib/clientApi";
+import type { AnalyzedComponent, PipelineStage, RiskLevel } from "@lib/risk/types";
+import { overallTier } from "@lib/risk/scoring";
+import type { VcsConfigStatus } from "@lib/vcs/github";
+import type {
+  ActorRole,
+  AuditReportClient,
+  DashboardTask,
+  RiskFilter,
+  TaskPrState,
+  UiTaskStatus,
+} from "@/types/ui";
 
 // ============================================================================
-// TYPES & DOMAIN MODELS
+// CONSTANTS & HELPERS
 // ============================================================================
 
-type RiskLevel = "LOW" | "MEDIUM" | "HIGH";
-type AutonomyPolicy = "AUTO_BUILD" | "GUARDRAILED" | "HUMAN_GATE";
-type TaskStatus =
-  | "PENDING"
-  | "QUEUED_APPROVAL"
-  | "BUILDING"
-  | "TESTING"
-  | "COMPLETED"
-  | "REJECTED";
-
-interface ComponentTask {
-  id: string;
-  name: string;
-  category: "UI" | "CRUD" | "SECURITY" | "DATA" | "PAYMENTS" | "API";
-  riskLevel: RiskLevel;
-  policy: AutonomyPolicy;
-  riskScore: number; // 0 - 100 individual risk contribution
-  summary: string;
-  recommendedAction: string;
-  // Detailed Risk Explanation (Step 3)
-  whyRiskLevel: string;
-  whatCouldGoWrong: string;
-  // Human Approval Metadata (Step 5)
-  potentialConsequences: string[];
-  recommendedSecurityMeasures: string[];
-  // Simulation Artifacts (Step 4)
-  codeSnippet: string;
-  testCases: string[];
-  status: TaskStatus;
-  progress: number; // 0 - 100
-  testOutput: string[];
-  approvedByHuman?: boolean;
-}
-
-interface AuditLogEntry {
-  id: string;
-  timestamp: string;
-  actor: "RISK_ENGINE" | "AI_AGENT" | "HUMAN_REVIEWER";
-  message: string;
-  level: "info" | "success" | "warn" | "danger";
-}
-
-// ============================================================================
-// DEFAULT PROMPT & LOCAL SIMULATED KNOWLEDGE BASE
-// ============================================================================
+const DEFAULT_PROJECT_ID = "demo-project";
 
 const DEFAULT_PROMPT =
   "Build a project management application with user authentication, team management, task management, and payment integration.";
 
-const ANALYSIS_STAGES = [
-  "Parsing natural language requirements & domain entities...",
-  "Extracting architecture graph & blast-radius dependencies...",
-  "Scoring security, financial, and privilege-escalation exposure...",
-  "Applying autonomy policy gates (Auto-Build / Guardrail / Human Gate)...",
+const PROMPT_PRESETS: ReadonlyArray<{ label: string; prompt: string }> = [
+  {
+    label: "Auth + Payments + Workspace",
+    prompt: DEFAULT_PROMPT,
+  },
+  {
+    label: "Low-Risk UI & CRUD Only",
+    prompt:
+      "Build a responsive frontend UI dashboard with reusable component cards and standard task management CRUD operations.",
+  },
+  {
+    label: "Stripe Webhook + RBAC + Encryption",
+    prompt:
+      "Add Stripe billing webhook verification, RBAC admin authorization, and AES encryption key rotation with external API rate limiting.",
+  },
 ];
 
-function formatTime(): string {
+interface SessionLogEntry {
+  id: string;
+  timestamp: string;
+  actor: "RISK_ENGINE" | "AI_AGENT" | "HUMAN_REVIEWER" | "VCS";
+  message: string;
+  level: "info" | "success" | "warn" | "danger";
+}
+
+const DEFAULT_DIMENSIONS = {
+  dataSensitivity: 0,
+  authAuthzImpact: 0,
+  financialBillingExposure: 0,
+  infraSchemaMutation: 0,
+  externalApiBlastRadius: 0,
+};
+
+const IDLE_PR_STATE: TaskPrState = {
+  status: "idle",
+  message: "No GitHub PR requested yet.",
+  pr: null,
+  warnings: [],
+  githubConfigured: false,
+};
+
+function formatTimestamp(): string {
   const now = new Date();
   return now.toTimeString().slice(0, 8);
 }
 
-// ============================================================================
-// HUMAN GATE WIRING (Phase 3 — real governance endpoints)
-// ============================================================================
-
-/**
- * Identities the demo can act as. The role is sent as a claim and re-checked
- * server-side: RBAC lives in `lib/auth/rbac.ts`, never in this component.
- */
-const REVIEWER_IDENTITIES = [
-  {
-    role: "security_reviewer",
-    email: "reviewer@example.com",
-    label: "Security Reviewer (reviewer@example.com)",
-  },
-  { role: "admin", email: "admin@example.com", label: "Admin (admin@example.com)" },
-  {
-    role: "developer",
-    email: "developer@example.com",
-    label: "Developer (developer@example.com) — expected 403",
-  },
-] as const;
-
-type DemoActorRole = (typeof REVIEWER_IDENTITIES)[number]["role"];
-
-const DEFAULT_GATE_RATIONALE =
-  "Reviewed the risk snapshot and recommended controls with the security team.";
-
-interface GateApiResponse {
-  code?: string;
-  error?: string;
-  entry?: { id?: string; entryHash?: string };
-  chain?: { verified?: boolean; checked?: number };
-  sideEffects?: { warnings?: string[] } | null;
+function policyLabelFor(level: RiskLevel): "AUTO_BUILD" | "GUARDRAILED" | "HUMAN_GATE" {
+  if (level === "LOW") return "AUTO_BUILD";
+  if (level === "MEDIUM") return "GUARDRAILED";
+  return "HUMAN_GATE";
 }
 
-/**
- * Generates the mandatory 7 core components across LOW, MEDIUM, and HIGH risk,
- * with subtle keyword-aware context enrichment so edits to the prompt feel responsive.
- */
-function buildSimulatedComponents(prompt: string): ComponentTask[] {
-  const lower = prompt.toLowerCase();
-  const hasTeams = lower.includes("team") || lower.includes("org") || lower.includes("workspace");
-  const hasPayments = lower.includes("payment") || lower.includes("billing") || lower.includes("stripe");
-  const hasAuth = lower.includes("auth") || lower.includes("login") || lower.includes("sso");
-  const hasTasks = lower.includes("task") || lower.includes("project") || lower.includes("kanban");
+function statusFromAuditDecision(decision: "APPROVED" | "REJECTED" | undefined): {
+  status: UiTaskStatus;
+  approvedByHuman: boolean;
+} {
+  if (decision === "APPROVED") return { status: "APPROVED", approvedByHuman: true };
+  if (decision === "REJECTED") return { status: "REJECTED", approvedByHuman: false };
+  return { status: "PENDING", approvedByHuman: false };
+}
 
-  return [
-    {
-      id: "ui-components",
-      name: "UI Components",
-      category: "UI",
-      riskLevel: "LOW",
-      policy: "AUTO_BUILD",
-      riskScore: 12,
-      summary: hasTasks
-        ? "Kanban boards, task cards, modals, and responsive navigation shells."
-        : "Reusable layout primitives, tables, forms, and design tokens.",
-      recommendedAction: "Auto-generate with AI + standard lint & snapshot checks.",
-      whyRiskLevel:
-        "Presentation-layer components operate on client-side view state and do not directly execute privileged mutations or touch secrets.",
-      whatCouldGoWrong:
-        "Minor layout regressions, inconsistent spacing, or missing accessibility attributes—easily caught in preview and reversible.",
-      potentialConsequences: [
-        "Temporary visual misalignment on mobile viewports",
-        "Non-blocking UI state glitches",
-      ],
-      recommendedSecurityMeasures: [
-        "Escaped JSX rendering (default React XSS protection)",
-        "Strict TypeScript props & aria labels",
-      ],
-      codeSnippet: `export function TaskCard({ title, status }: { title: string; status: string }) {
-  return (
-    <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-3">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-medium text-slate-100">{title}</span>
-        <span className="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300">{status}</span>
-      </div>
-    </div>
-  );
-}`,
-      testCases: [
-        "renders task title and status badge",
-        "matches accessible card role snapshot",
-      ],
-      status: "PENDING",
-      progress: 0,
-      testOutput: [],
+function mapAnalyzedComponentToTask(
+  comp: AnalyzedComponent,
+  projectId: string,
+  vcsConfig: VcsConfigStatus | null,
+  auditReport: AuditReportClient | null,
+): DashboardTask {
+  const matchingEntries = (auditReport?.entries ?? []).filter((e) => e.taskId === comp.id);
+  const latestEntry = matchingEntries.length > 0 ? matchingEntries[matchingEntries.length - 1] : undefined;
+
+  const gateState =
+    comp.riskLevel === "HIGH"
+      ? statusFromAuditDecision(latestEntry?.decision)
+      : { status: "PENDING" as UiTaskStatus, approvedByHuman: false };
+
+  return {
+    id: comp.id,
+    projectId,
+    title: comp.title,
+    domain: comp.domain,
+    category: comp.category ?? comp.domain.toUpperCase(),
+    affectedLayers: comp.affectedLayers ?? [],
+    riskDimensions: comp.riskDimensions ?? DEFAULT_DIMENSIONS,
+    riskLevel: comp.riskLevel,
+    riskScore: comp.riskScore,
+    policyOverride: comp.policyOverride,
+    whyRisky: comp.whyRisky,
+    whatCouldGoWrong: comp.whatCouldGoWrong,
+    blastRadius:
+      comp.blastRadius ??
+      `${comp.riskLevel} impact across ${(comp.affectedLayers ?? []).join(", ") || "application layer"} (${comp.riskScore}/100).`,
+    blastRadiusScore: comp.blastRadiusScore ?? comp.riskScore,
+    potentialConsequences: comp.potentialConsequences ?? [comp.whatCouldGoWrong],
+    recommendedAction: comp.recommendedAction,
+    recommendedMitigations:
+      comp.recommendedMitigations && comp.recommendedMitigations.length > 0
+        ? [...comp.recommendedMitigations]
+        : ["Input validation & boundary enforcement", "Security review & automated tests"],
+    status: gateState.status,
+    progress: 0,
+    approvedByHuman: gateState.approvedByHuman,
+    generatedCode: null,
+    diff: null,
+    verificationSummary: [],
+    pipelineEvents: [],
+    approvalEntryId: latestEntry?.id,
+    approvalEntryHash: latestEntry?.entryHash,
+    prState: {
+      ...IDLE_PR_STATE,
+      githubConfigured: vcsConfig?.githubConfigured ?? false,
     },
-    {
-      id: "basic-crud",
-      name: "Basic CRUD Operations",
-      category: "CRUD",
-      riskLevel: "LOW",
-      policy: "AUTO_BUILD",
-      riskScore: 18,
-      summary: hasTasks
-        ? "Create, read, update, and archive endpoints for projects and tasks."
-        : "Standard create, read, update, and delete service handlers.",
-      recommendedAction: "Auto-generate with AI + parameterized query templates.",
-      whyRiskLevel:
-        "Standard entity lifecycle operations follow deterministic patterns and sit behind upstream auth/permission middleware.",
-      whatCouldGoWrong:
-        "Duplicate records on retry, stale optimistic updates, or pagination off-by-one errors.",
-      potentialConsequences: [
-        "Stale UI lists until refresh",
-        "Transient 409 conflict responses",
-      ],
-      recommendedSecurityMeasures: [
-        "Idempotency keys on POST mutations",
-        "Parameterized ORM queries",
-      ],
-      codeSnippet: `export async function listTasks(projectId: string) {
-  if (!projectId) throw new Error("projectId is required");
-  return db.tasks.findMany({
-    where: { projectId },
-    orderBy: { updatedAt: "desc" },
+  };
+}
+
+function applyAuditReportToTasks(tasks: DashboardTask[], auditReport: AuditReportClient | null): DashboardTask[] {
+  if (!auditReport) return tasks;
+  return tasks.map((task) => {
+    const matching = auditReport.entries.filter((e) => e.taskId === task.id);
+    if (matching.length === 0) return task;
+    const latest = matching[matching.length - 1];
+
+    if (latest.decision === "REJECTED") {
+      return {
+        ...task,
+        status: "REJECTED",
+        approvedByHuman: false,
+        approvalEntryId: latest.id,
+        approvalEntryHash: latest.entryHash,
+      };
+    }
+
+    const alreadyExecuted =
+      task.status === "COMPLETED" ||
+      task.status === "PEER_REVIEW" ||
+      task.status === "VERIFICATION_PENDING";
+    return {
+      ...task,
+      status: alreadyExecuted ? task.status : task.riskLevel === "HIGH" ? "APPROVED" : task.status,
+      approvedByHuman: true,
+      approvalEntryId: latest.id,
+      approvalEntryHash: latest.entryHash,
+    };
   });
-}`,
-      testCases: [
-        "returns ordered tasks for valid projectId",
-        "throws validation error when projectId missing",
-      ],
-      status: "PENDING",
-      progress: 0,
-      testOutput: [],
-    },
-    {
-      id: "db-permissions",
-      name: "Database Permissions",
-      category: "DATA",
-      riskLevel: "MEDIUM",
-      policy: "GUARDRAILED",
-      riskScore: 54,
-      summary: hasTeams
-        ? "Row-level security rules isolating multi-tenant team workspaces."
-        : "Schema grants, role policies, and tenant isolation rules.",
-      recommendedAction: "Generate draft policy; run guardrail review before rollout.",
-      whyRiskLevel:
-        "Misconfigured row-level policies can silently expose cross-tenant records or lock out legitimate background jobs.",
-      whatCouldGoWrong:
-        "Overly permissive SELECT/UPDATE policies leaking another workspace's tasks, or overly strict policies breaking migrations.",
-      potentialConsequences: [
-        "Cross-tenant data exposure in multi-user environments",
-        "Service outage during schema migration",
-      ],
-      recommendedSecurityMeasures: [
-        "Enforce tenant_id predicate on every policy",
-        "Dry-run migration in isolated staging branch",
-      ],
-      codeSnippet: `CREATE POLICY team_isolation_policy ON tasks
-  USING (team_id = current_setting('app.current_team_id')::uuid);`,
-      testCases: [
-        "blocks cross-tenant SELECT in simulated RLS check",
-        "allows owner read/write within active workspace",
-      ],
-      status: "PENDING",
-      progress: 0,
-      testOutput: [],
-    },
-    {
-      id: "api-validation",
-      name: "API Validation",
-      category: "API",
-      riskLevel: "MEDIUM",
-      policy: "GUARDRAILED",
-      riskScore: 48,
-      summary: "Request schema enforcement, payload size limits, and error sanitization.",
-      recommendedAction: "Auto-draft schemas; verify edge-case payloads with reviewer.",
-      whyRiskLevel:
-        "Weak input boundaries enable malformed payloads, mass-assignment bugs, or verbose stack-trace leakage.",
-      whatCouldGoWrong:
-        "Unvalidated extra fields mutating internal flags, or overly strict schemas rejecting valid client payloads.",
-      potentialConsequences: [
-        "Mass-assignment of internal status fields",
-        "Elevated 400/500 error rates on clients",
-      ],
-      recommendedSecurityMeasures: [
-        "Strict allow-listed Zod/JSON schemas",
-        "Strip unknown keys & cap body size",
-      ],
-      codeSnippet: `const CreateTaskSchema = z.object({
-  title: z.string().min(1).max(140),
-  priority: z.enum(["LOW", "MEDIUM", "HIGH"]).default("MEDIUM"),
-}).strict();`,
-      testCases: [
-        "rejects empty title with 400",
-        "strips unapproved extra properties",
-      ],
-      status: "PENDING",
-      progress: 0,
-      testOutput: [],
-    },
-    {
-      id: "authentication",
-      name: "Authentication",
-      category: "SECURITY",
-      riskLevel: "HIGH",
-      policy: "HUMAN_GATE",
-      riskScore: 88,
-      summary: hasAuth
-        ? "Session issuance, password hashing, MFA, and token rotation flows."
-        : "Identity verification, cookie flags, and session lifecycle.",
-      recommendedAction: "HOLD — Requires human security approval before code merge.",
-      whyRiskLevel:
-        "Auth flaws compromise every user account simultaneously; AI-generated token or cookie logic carries high cryptographic risk.",
-      whatCouldGoWrong:
-        "Weak session TTLs, missing HttpOnly/SameSite flags, timing leaks, or broken refresh-token rotation.",
-      potentialConsequences: [
-        "Account takeover (ATO) across user base",
-        "Replayable session tokens after logout",
-      ],
-      recommendedSecurityMeasures: [
-        "Argon2id/bcrypt hashing & short-lived access tokens",
-        "HttpOnly, Secure, SameSite=Lax cookies + MFA review",
-      ],
-      codeSnippet: `export async function issueSession(userId: string) {
-  // HUMAN GATE: Verify KMS signing key & cookie attributes before deploy
-  return signSessionToken({ sub: userId, ttlSec: 900, strictSameSite: true });
-}`,
-      testCases: [
-        "rejects expired or tampered session token",
-        "rotates refresh token on single use",
-      ],
-      status: "QUEUED_APPROVAL",
-      progress: 0,
-      testOutput: [],
-    },
-    {
-      id: "payment-integration",
-      name: "Payment Integration",
-      category: "PAYMENTS",
-      riskLevel: "HIGH",
-      policy: "HUMAN_GATE",
-      riskScore: 94,
-      summary: hasPayments
-        ? "Subscription checkout, webhook signature checks, and invoice state sync."
-        : "Billing intents, webhook verification, and refund guards.",
-      recommendedAction: "HOLD — Requires human finance/security sign-off.",
-      whyRiskLevel:
-        "Direct financial impact: bugs can double-charge customers, grant unpaid upgrades, or drop webhook reconciliation.",
-      whatCouldGoWrong:
-        "Missing webhook HMAC verification allowing forged 'paid' events, or non-idempotent retries causing duplicate charges.",
-      potentialConsequences: [
-        "Direct revenue loss or unauthorized refunds",
-        "Chargebacks and compliance/PCI audit failures",
-      ],
-      recommendedSecurityMeasures: [
-        "Verify raw-body webhook HMAC signatures",
-        "Enforce idempotency keys & ledger reconciliation",
-      ],
-      codeSnippet: `export async function handleBillingWebhook(rawBody: string, sig: string) {
-  // HUMAN GATE: Confirm webhook secret & idempotency store
-  if (!verifyHmacSignature(rawBody, sig)) throw new Error("Invalid signature");
-  return reconcileSubscriptionEvent(rawBody);
-}`,
-      testCases: [
-        "rejects forged webhook signature",
-        "deduplicates replayed event.id",
-      ],
-      status: "QUEUED_APPROVAL",
-      progress: 0,
-      testOutput: [],
-    },
-    {
-      id: "authorization-system",
-      name: "Authorization System",
-      category: "SECURITY",
-      riskLevel: "HIGH",
-      policy: "HUMAN_GATE",
-      riskScore: 91,
-      summary: hasTeams
-        ? "RBAC & workspace permissions for owners, admins, members, and guests."
-        : "Role-based & attribute-based access control policy engine.",
-      recommendedAction: "HOLD — Requires human authorization policy review.",
-      whyRiskLevel:
-        "Authorization bypasses (IDOR / privilege escalation) let authenticated users read or mutate restricted resources.",
-      whatCouldGoWrong:
-        "Default-allow fallbacks, missing ownership checks on delete/export routes, or stale role caches.",
-      potentialConsequences: [
-        "Privilege escalation from member to workspace admin",
-        "Unauthorized export or deletion of sensitive projects",
-      ],
-      recommendedSecurityMeasures: [
-        "Default-deny policy evaluation on every route",
-        "Centralized permission matrix + IDOR test suite",
-      ],
-      codeSnippet: `export function canManageBilling(role: "OWNER" | "ADMIN" | "MEMBER"): boolean {
-  // HUMAN GATE: Audit role hierarchy against org policy
-  return role === "OWNER";
-}`,
-      testCases: [
-        "denies MEMBER access to billing & member removal",
-        "enforces default-deny on unknown action",
-      ],
-      status: "QUEUED_APPROVAL",
-      progress: 0,
-      testOutput: [],
-    },
-  ];
 }
-
-// ============================================================================
-// UI HELPERS
-// ============================================================================
 
 function RiskBadge({ level }: { level: RiskLevel }) {
   const styles: Record<RiskLevel, string> = {
@@ -399,25 +227,30 @@ function RiskBadge({ level }: { level: RiskLevel }) {
     HIGH: "bg-rose-500/10 text-rose-300 border-rose-500/30",
   };
   return (
-    <span
+    <motion.span
+      key={level}
+      initial={{ scale: 0.92, opacity: 0.7 }}
+      animate={{ scale: 1, opacity: 1 }}
+      transition={{ duration: 0.2 }}
       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium tracking-wide ${styles[level]}`}
     >
       {level === "LOW" && <ShieldCheck className="h-3 w-3" />}
       {level === "MEDIUM" && <Shield className="h-3 w-3" />}
       {level === "HIGH" && <ShieldAlert className="h-3 w-3" />}
       {level} RISK
-    </span>
+    </motion.span>
   );
 }
 
-function PolicyTag({ policy }: { policy: AutonomyPolicy }) {
-  const map: Record<AutonomyPolicy, { label: string; cls: string }> = {
+function PolicyTag({ level }: { level: RiskLevel }) {
+  const policy = policyLabelFor(level);
+  const map: Record<typeof policy, { label: string; cls: string }> = {
     AUTO_BUILD: {
       label: "Auto-Build",
       cls: "bg-cyan-500/10 text-cyan-300 border-cyan-500/25",
     },
     GUARDRAILED: {
-      label: "Guardrailed",
+      label: "Peer Review",
       cls: "bg-amber-500/10 text-amber-300 border-amber-500/25",
     },
     HUMAN_GATE: {
@@ -436,449 +269,772 @@ function PolicyTag({ policy }: { policy: AutonomyPolicy }) {
   );
 }
 
-function StatusPill({ status }: { status: TaskStatus }) {
-  const map: Record<TaskStatus, { label: string; cls: string }> = {
+function StatusPill({ status }: { status: UiTaskStatus }) {
+  const map: Record<UiTaskStatus, { label: string; cls: string }> = {
     PENDING: { label: "Pending", cls: "text-slate-400 bg-slate-800/80 border-slate-700" },
-    QUEUED_APPROVAL: {
-      label: "Awaiting Approval",
-      cls: "text-rose-300 bg-rose-950/60 border-rose-500/30",
+    BLOCKED_APPROVAL: {
+      label: "Blocked — Approval Gate",
+      cls: "text-rose-300 bg-rose-950/60 border-rose-500/35",
     },
-    BUILDING: {
-      label: "Generating Code",
-      cls: "text-cyan-300 bg-cyan-950/60 border-cyan-500/30",
+    APPROVED: {
+      label: "Approved — Unlocked",
+      cls: "text-emerald-300 bg-emerald-950/50 border-emerald-500/35",
     },
-    TESTING: {
-      label: "Running Tests",
-      cls: "text-indigo-300 bg-indigo-950/60 border-indigo-500/30",
+    RUNNING: { label: "Generating…", cls: "text-cyan-300 bg-cyan-950/60 border-cyan-500/30" },
+    PEER_REVIEW: {
+      label: "Peer Review Required",
+      cls: "text-amber-300 bg-amber-950/50 border-amber-500/35",
+    },
+    VERIFICATION_PENDING: {
+      label: "Verification Pending",
+      cls: "text-sky-300 bg-sky-950/50 border-sky-500/30",
     },
     COMPLETED: {
-      label: "Completed",
+      label: "Verified",
       cls: "text-emerald-300 bg-emerald-950/60 border-emerald-500/30",
     },
+    FAILED: { label: "Failed", cls: "text-rose-300 bg-rose-950/60 border-rose-500/35" },
     REJECTED: {
-      label: "Rejected / Blocked",
+      label: "Rejected / Halted",
       cls: "text-slate-400 bg-slate-900 border-slate-700 line-through",
     },
   };
   const cfg = map[status];
   return (
-    <span className={`rounded border px-2 py-0.5 font-mono text-[10px] ${cfg.cls}`}>
+    <motion.span
+      key={status}
+      initial={{ opacity: 0.6, y: -2 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18 }}
+      className={`rounded border px-2 py-0.5 font-mono text-[10px] ${cfg.cls}`}
+    >
       {cfg.label}
-    </span>
+    </motion.span>
   );
 }
 
 // ============================================================================
-// MAIN APPLICATION
+// MAIN WORKSPACE COMPONENT
 // ============================================================================
 
-export default function App() {
-  const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
-  const [phase, setPhase] = useState<"IDLE" | "ANALYZING" | "READY">("READY");
-  const [analysisStep, setAnalysisStep] = useState(0);
-  const [analysisProgress, setAnalysisProgress] = useState(100);
+export interface RiskAwareDemoProps {
+  /** Injectable fetch implementation for deterministic component/integration tests. */
+  fetcher?: typeof fetch;
+  /** Optional initial prompt override. */
+  initialPrompt?: string;
+  /** Skip automatic mount-time API calls (useful in isolated unit tests). */
+  autoLoad?: boolean;
+}
 
-  const [components, setComponents] = useState<ComponentTask[]>(() =>
-    buildSimulatedComponents(DEFAULT_PROMPT)
-  );
-  const [selectedId, setSelectedId] = useState<string>("authentication");
-  const [filterRisk, setFilterRisk] = useState<"ALL" | RiskLevel>("ALL");
+export default function RiskAwareDemo({
+  fetcher,
+  initialPrompt = DEFAULT_PROMPT,
+  autoLoad = true,
+}: RiskAwareDemoProps) {
+  const [prompt, setPrompt] = useState(initialPrompt);
+  const [projectId, setProjectId] = useState(DEFAULT_PROJECT_ID);
+  const [phase, setPhase] = useState<"IDLE" | "ANALYZING" | "READY" | "ERROR">("IDLE");
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisStages, setAnalysisStages] = useState<PipelineStage[]>([]);
+  const [analysisTransport, setAnalysisTransport] = useState<"sse" | "json-fallback" | null>(null);
+  const [analysisProgress, setAnalysisProgress] = useState(0);
+  const [analysisSource, setAnalysisSource] = useState<"llm" | "fallback" | null>(null);
+  const [requestId, setRequestId] = useState<string | null>(null);
+  const [persistedMode, setPersistedMode] = useState<string | null>(null);
+
+  const [components, setComponents] = useState<DashboardTask[]>([]);
+  const [overallScore, setOverallScore] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [filterRisk, setFilterRisk] = useState<RiskFilter>("ALL");
 
   const [isDeveloping, setIsDeveloping] = useState(false);
   const [activePipelineId, setActivePipelineId] = useState<string | null>(null);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => [
+
+  // Governance & Audit State
+  const [actorRole, setActorRole] = useState<ActorRole>("security_reviewer");
+  const [actorEmail, setActorEmail] = useState("reviewer@example.com");
+  const [auditReport, setAuditReport] = useState<AuditReportClient | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
+  // VCS Configuration Status (never silent when GITHUB_TOKEN is missing)
+  const [vcsConfig, setVcsConfig] = useState<VcsConfigStatus | null>(null);
+  const [vcsRepoInput, setVcsRepoInput] = useState("");
+
+  // Drawers
+  const [approvalDrawerOpen, setApprovalDrawerOpen] = useState(false);
+  const [approvalDrawerTaskId, setApprovalDrawerTaskId] = useState<string | null>(null);
+  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
+
+  // Deterministic initial log (avoids Phase 0 SSR/client hydration mismatch)
+  const [auditLogs, setAuditLogs] = useState<SessionLogEntry[]>([
     {
-      id: "init-1",
-      timestamp: formatTime(),
+      id: "boot-0",
+      timestamp: "--:--:--",
       actor: "RISK_ENGINE",
-      message: "Initial baseline loaded: 3 HIGH-risk tasks locked behind Human Gate.",
-      level: "warn",
+      message: "Risk-Aware AI Development workspace ready — connecting to live APIs.",
+      level: "info",
     },
   ]);
 
-  // Phase 3 governance state: who is acting, which controls are acknowledged,
-  // and the rationale that will be written to the audit ledger.
-  const [actorRole, setActorRole] = useState<DemoActorRole>("security_reviewer");
-  const [acknowledged, setAcknowledged] = useState<Record<string, string[]>>({});
-  const [rationales, setRationales] = useState<Record<string, string>>({});
-  const [gateBusy, setGateBusy] = useState<Record<string, boolean>>({});
+  const autoLoadedRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const queueRef = useRef<string[]>([]);
-  const processingRef = useRef(false);
-
-  const pushLog = (
-    actor: AuditLogEntry["actor"],
-    message: string,
-    level: AuditLogEntry["level"] = "info"
-  ) => {
-    setAuditLogs((prev) => [
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        timestamp: formatTime(),
-        actor,
-        message,
-        level,
-      },
-      ...prev.slice(0, 29),
-    ]);
-  };
+  const pushLog = useCallback(
+    (actor: SessionLogEntry["actor"], message: string, level: SessionLogEntry["level"] = "info") => {
+      setAuditLogs((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: formatTimestamp(),
+          actor,
+          message,
+          level,
+        },
+        ...prev.slice(0, 39),
+      ]);
+    },
+    [],
+  );
 
   // Derived metrics
   const metrics = useMemo(() => {
     const low = components.filter((c) => c.riskLevel === "LOW").length;
     const medium = components.filter((c) => c.riskLevel === "MEDIUM").length;
     const high = components.filter((c) => c.riskLevel === "HIGH").length;
-    const completed = components.filter((c) => c.status === "COMPLETED").length;
-    const pendingApproval = components.filter(
-      (c) => c.status === "QUEUED_APPROVAL"
+    const completed = components.filter(
+      (c) =>
+        c.status === "COMPLETED" ||
+        c.status === "PEER_REVIEW" ||
+        c.status === "VERIFICATION_PENDING",
     ).length;
-
-    const activeRiskItems = components.filter((c) => c.status !== "REJECTED");
-    const avgScore =
-      activeRiskItems.length > 0
-        ? Math.round(
-            activeRiskItems.reduce((acc, c) => acc + c.riskScore, 0) /
-              activeRiskItems.length
-          )
+    const pendingApproval = components.filter(
+      (c) => c.riskLevel === "HIGH" && !c.approvedByHuman && c.status !== "REJECTED",
+    ).length;
+    const computedScore =
+      components.length > 0
+        ? Math.round(components.reduce((acc, c) => acc + c.riskScore, 0) / components.length)
         : 0;
-
-    return { low, medium, high, completed, pendingApproval, avgScore };
-  }, [components]);
+    return {
+      low,
+      medium,
+      high,
+      completed,
+      pendingApproval,
+      avgScore: overallScore || computedScore,
+      overallTier: overallTier(
+        components.map((c) => ({
+          id: c.id,
+          title: c.title,
+          domain: c.domain,
+          affectedLayers: c.affectedLayers,
+          riskDimensions: c.riskDimensions,
+          riskScore: c.riskScore,
+          riskLevel: c.riskLevel,
+          whyRisky: c.whyRisky,
+          whatCouldGoWrong: c.whatCouldGoWrong,
+          recommendedAction: c.recommendedAction,
+          status: "PENDING" as const,
+          policyOverride: c.policyOverride,
+        })),
+      ),
+    };
+  }, [components, overallScore]);
 
   const filteredComponents = useMemo(() => {
     if (filterRisk === "ALL") return components;
     return components.filter((c) => c.riskLevel === filterRisk);
   }, [components, filterRisk]);
 
-  const highRiskApprovalQueue = useMemo(
+  const gatedTasks = useMemo(
     () => components.filter((c) => c.riskLevel === "HIGH"),
-    [components]
+    [components],
   );
 
   const selectedComponent = useMemo(
-    () => components.find((c) => c.id === selectedId) ?? components[0],
-    [components, selectedId]
+    () => components.find((c) => c.id === selectedId) ?? components[0] ?? null,
+    [components, selectedId],
   );
 
-  // Run simulated pipeline for a single component ID
-  const runTaskSimulation = async (taskId: string) => {
-    setActivePipelineId(taskId);
+  const approvalDrawerTask = useMemo(
+    () => components.find((c) => c.id === approvalDrawerTaskId) ?? null,
+    [components, approvalDrawerTaskId],
+  );
 
-    // Stage 1: Building code
-    setComponents((prev) =>
-      prev.map((c) =>
-        c.id === taskId ? { ...c, status: "BUILDING", progress: 35 } : c
-      )
-    );
-    pushLog("AI_AGENT", `Generating TypeScript implementation for ${taskId}...`, "info");
-    await new Promise((r) => setTimeout(r, 650));
-
-    // Stage 2: Running simulated tests
-    setComponents((prev) =>
-      prev.map((c) =>
-        c.id === taskId ? { ...c, status: "TESTING", progress: 75 } : c
-      )
-    );
-    pushLog("AI_AGENT", `Running simulated verification suite for ${taskId}...`, "info");
-    await new Promise((r) => setTimeout(r, 650));
-
-    // Stage 3: Completed
-    setComponents((prev) =>
-      prev.map((c) => {
-        if (c.id !== taskId) return c;
-        return {
-          ...c,
-          status: "COMPLETED",
-          progress: 100,
-          testOutput: c.testCases.map((tc) => `PASS  ${tc}`),
-        };
-      })
-    );
-    pushLog("AI_AGENT", `Completed & verified ${taskId}.`, "success");
-    setActivePipelineId(null);
-  };
-
-  // Sequential queue processor for approved/auto tasks
-  const drainQueue = async () => {
-    if (processingRef.current) return;
-    processingRef.current = true;
-    setIsDeveloping(true);
-
-    while (queueRef.current.length > 0) {
-      const nextId = queueRef.current.shift();
-      if (!nextId) break;
-      await runTaskSimulation(nextId);
-    }
-
-    processingRef.current = false;
-    setIsDeveloping(false);
-  };
-
-  // Step 2: Animated AI Analysis
-  const handleAnalyzeProject = () => {
-    if (phase === "ANALYZING") return;
-    queueRef.current = [];
-    processingRef.current = false;
-    setIsDeveloping(false);
-    setActivePipelineId(null);
-
-    setPhase("ANALYZING");
-    setAnalysisStep(0);
-    setAnalysisProgress(15);
-    pushLog("RISK_ENGINE", "Starting local requirement & risk simulation...", "info");
-  };
-
-  useEffect(() => {
-    if (phase !== "ANALYZING") return;
-
-    const timer = setTimeout(() => {
-      if (analysisStep < ANALYSIS_STAGES.length - 1) {
-        const nextStep = analysisStep + 1;
-        setAnalysisStep(nextStep);
-        setAnalysisProgress(Math.round(((nextStep + 1) / ANALYSIS_STAGES.length) * 100));
-      } else {
-        const nextComponents = buildSimulatedComponents(prompt);
-        setComponents(nextComponents);
-        setSelectedId("authentication");
-        setPhase("READY");
-        setAnalysisProgress(100);
-        pushLog(
-          "RISK_ENGINE",
-          `Analysis complete: ${nextComponents.filter((c) => c.riskLevel === "LOW").length} LOW, ${nextComponents.filter((c) => c.riskLevel === "MEDIUM").length} MEDIUM, ${nextComponents.filter((c) => c.riskLevel === "HIGH").length} HIGH.`,
-          "warn"
-        );
+  // Refresh GET /api/projects/[id]/audit
+  const refreshAudit = useCallback(
+    async (targetProjectId = projectId, role = actorRole, email = actorEmail) => {
+      setAuditLoading(true);
+      try {
+        const report = await fetchProjectAuditApi(targetProjectId, { role, email }, { fetcher });
+        setAuditReport(report);
+        setAuditError(null);
+        setComponents((prev) => applyAuditReportToTasks(prev, report));
+        return report;
+      } catch (error) {
+        const msg =
+          error instanceof ApiClientError
+            ? `${error.code ? `${error.code} (HTTP ${error.status}): ` : ""}${error.message}`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        setAuditReport(null);
+        setAuditError(msg);
+        return null;
+      } finally {
+        setAuditLoading(false);
       }
-    }, 550);
+    },
+    [projectId, actorRole, actorEmail, fetcher],
+  );
 
-    return () => clearTimeout(timer);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, analysisStep, prompt]);
+  // Load GET /api/vcs/status
+  const refreshVcsStatus = useCallback(async () => {
+    try {
+      const status = await fetchVcsStatusApi({ fetcher });
+      setVcsConfig(status);
+      if (status.defaultRepo && !vcsRepoInput) {
+        setVcsRepoInput(status.defaultRepo);
+      }
+      return status;
+    } catch {
+      return null;
+    }
+  }, [fetcher, vcsRepoInput]);
 
-  // Step 4: Start automated development for LOW-risk tasks only
-  const handleStartDevelopment = () => {
-    const lowIds = components
-      .filter((c) => c.riskLevel === "LOW" && c.status === "PENDING")
-      .map((c) => c.id);
+  // Real POST /api/projects/analyze (SSE stream + JSON fallback) + GET /api/projects/[id]/audit
+  const runProjectAnalysis = useCallback(
+    async (
+      targetPrompt: string,
+      targetProjectId: string = DEFAULT_PROJECT_ID,
+      actorOverride?: { role: ActorRole; email: string },
+    ) => {
+      const trimmed = targetPrompt.trim();
+      if (trimmed.length < 8) {
+        setPhase("ERROR");
+        setAnalysisError("Requirement prompt must be at least 8 characters long.");
+        pushLog("RISK_ENGINE", "Prompt rejected before API call: minimum 8 characters required.", "danger");
+        return;
+      }
 
-    const highHeld = components.filter(
-      (c) => c.riskLevel === "HIGH" && c.status === "QUEUED_APPROVAL"
-    ).length;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-    if (highHeld > 0) {
+      setIsDeveloping(false);
+      setActivePipelineId(null);
+      setApprovalDrawerOpen(false);
+      setPhase("ANALYZING");
+      setAnalysisError(null);
+      setAnalysisStages([]);
+      setAnalysisTransport(null);
+      setAnalysisProgress(8);
+
+      const actor = actorOverride ?? { role: actorRole, email: actorEmail };
       pushLog(
         "RISK_ENGINE",
-        `Blocked ${highHeld} HIGH-risk task(s) from auto-build. Human approval required.`,
-        "danger"
+        `Calling POST /api/projects/analyze (SSE + JSON fallback) for project "${targetProjectId}"...`,
+        "info",
       );
-    }
 
-    if (lowIds.length === 0) {
-      pushLog("AI_AGENT", "No pending LOW-risk tasks to auto-build.", "info");
-      return;
-    }
+      try {
+        const auditPromise = fetchProjectAuditApi(targetProjectId, actor, { fetcher })
+          .then((report) => {
+            setAuditReport(report);
+            setAuditError(null);
+            return report;
+          })
+          .catch((err: unknown) => {
+            const msg =
+              err instanceof ApiClientError
+                ? `${err.code ? `${err.code} (HTTP ${err.status}): ` : ""}${err.message}`
+                : err instanceof Error
+                  ? err.message
+                  : String(err);
+            setAuditReport(null);
+            setAuditError(msg);
+            return null;
+          });
 
-    for (const id of lowIds) {
-      if (!queueRef.current.includes(id)) {
-        queueRef.current.push(id);
-      }
-    }
-    drainQueue();
-  };
-
-  // Step 5: Approve or Reject HIGH-risk task
-  //
-  // The gate is no longer simulated: the decision is POSTed to
-  // /api/tasks/[id]/approve|reject, which enforces RBAC, requires an
-  // acknowledged mitigation, and appends a hash-chained audit entry.
-  const gateIdentity =
-    REVIEWER_IDENTITIES.find((identity) => identity.role === actorRole) ??
-    REVIEWER_IDENTITIES[0];
-
-  const toggleMitigation = (taskId: string, mitigation: string) => {
-    setAcknowledged((prev) => {
-      const current = prev[taskId] ?? [];
-      const next = current.includes(mitigation)
-        ? current.filter((item) => item !== mitigation)
-        : [...current, mitigation];
-      return { ...prev, [taskId]: next };
-    });
-  };
-
-  const submitGateDecision = async (id: string, decision: "approve" | "reject") => {
-    const task = components.find((c) => c.id === id);
-    if (!task || gateBusy[id]) return;
-
-    const selectedMitigations = acknowledged[id] ?? [];
-    if (decision === "approve" && selectedMitigations.length === 0) {
-      pushLog(
-        "HUMAN_REVIEWER",
-        `Blocked before the API call: acknowledge at least one mitigation to approve "${task.name}".`,
-        "danger"
-      );
-      return;
-    }
-
-    const rationale =
-      (rationales[id] ?? DEFAULT_GATE_RATIONALE).trim() || DEFAULT_GATE_RATIONALE;
-
-    setGateBusy((prev) => ({ ...prev, [id]: true }));
-    try {
-      const response = await fetch(`/api/tasks/${encodeURIComponent(id)}/${decision}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-actor-email": gateIdentity.email,
-          "x-actor-role": gateIdentity.role,
-        },
-        body: JSON.stringify({ selectedMitigations, rationale }),
-      });
-
-      const payload = (await response.json().catch(() => null)) as GateApiResponse | null;
-
-      if (!response.ok) {
-        const reason = payload?.error ?? "request failed";
-        const code = payload?.code ? `${payload.code} · ` : "";
-        pushLog(
-          "HUMAN_REVIEWER",
-          `Governance API denied ${decision} for "${task.name}" (HTTP ${response.status}, ${code}${reason})`,
-          "danger"
+        const stageLog: PipelineStage[] = [];
+        const { result, transport } = await analyzeProjectStream(
+          { prompt: trimmed, projectId: targetProjectId, projectName: "Risk-Aware Workspace" },
+          {
+            fetcher,
+            signal: controller.signal,
+            onStage: (stage, stageTransport) => {
+              setAnalysisTransport(stageTransport);
+              stageLog.push(stage);
+              setAnalysisStages([...stageLog]);
+              const completedCount = new Set(
+                stageLog.filter((s) => s.status === "completed").map((s) => s.name),
+              ).size;
+              const pct =
+                stage.status === "completed" && completedCount >= 5
+                  ? 100
+                  : Math.min(95, Math.max(15, completedCount * 20 + (stage.status === "started" ? 10 : 0)));
+              setAnalysisProgress(pct);
+            },
+          },
         );
-        return;
-      }
 
-      const entryHash = payload?.entry?.entryHash ?? "";
-      const chainVerified = payload?.chain?.verified === true;
+        const resolvedProjectId = result.projectId ?? targetProjectId;
+        const currentAudit = await auditPromise;
+
+        const vcsStatus = vcsConfig ?? (await refreshVcsStatus());
+        const mappedTasks = result.components.map((comp) =>
+          mapAnalyzedComponentToTask(comp, resolvedProjectId, vcsStatus, currentAudit),
+        );
+
+        setProjectId(resolvedProjectId);
+        setPersistedMode(result.persisted ?? null);
+        setAnalysisSource(result.source);
+        setRequestId(result.requestId);
+        setOverallScore(result.overallRiskScore);
+        setComponents(mappedTasks);
+        setSelectedId((prev) => {
+          if (prev && mappedTasks.some((t) => t.id === prev)) return prev;
+          const firstHigh = mappedTasks.find((t) => t.riskLevel === "HIGH");
+          return firstHigh?.id ?? mappedTasks[0]?.id ?? null;
+        });
+        setAnalysisProgress(100);
+        setPhase("READY");
+
+        const lowCount = mappedTasks.filter((c) => c.riskLevel === "LOW").length;
+        const medCount = mappedTasks.filter((c) => c.riskLevel === "MEDIUM").length;
+        const highCount = mappedTasks.filter((c) => c.riskLevel === "HIGH").length;
+
+        pushLog(
+          "RISK_ENGINE",
+          `Analysis complete (${transport.toUpperCase()} · ${result.source} · ${result.persisted ?? "local-registry"}): ${lowCount} LOW, ${medCount} MEDIUM, ${highCount} HIGH — overall ${result.overallRiskScore}/100 (${result.riskTier}).`,
+          highCount > 0 ? "warn" : "success",
+        );
+        if (currentAudit) {
+          pushLog(
+            "HUMAN_REVIEWER",
+            `Audit ledger synced from GET /api/projects/${resolvedProjectId}/audit: ${currentAudit.entries.length} decision(s), chain ${currentAudit.chain.verified ? "VERIFIED" : "BROKEN"}.`,
+            currentAudit.chain.verified ? "success" : "danger",
+          );
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const msg =
+          error instanceof ApiClientError
+            ? `${error.message}`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        setPhase("ERROR");
+        setAnalysisError(msg);
+        setAnalysisProgress(0);
+        pushLog("RISK_ENGINE", `POST /api/projects/analyze failed: ${msg}`, "danger");
+      }
+    },
+    [actorRole, actorEmail, fetcher, pushLog, refreshVcsStatus, vcsConfig],
+  );
+
+  // Hydrate VCS config status on mount (read-only) and optionally run initial analysis.
+  useEffect(() => {
+    if (autoLoadedRef.current) return;
+    autoLoadedRef.current = true;
+    void (async () => {
+      const status = await refreshVcsStatus();
+      if (status && !status.githubConfigured) {
+        pushLog("VCS", status.reason ?? "GITHUB_TOKEN is not configured — VCS runs in graceful fallback mode.", "warn");
+      } else if (status?.githubConfigured) {
+        pushLog("VCS", "GITHUB_TOKEN is configured — Octokit pull request creation is enabled.", "success");
+      }
+      if (autoLoad) {
+        await runProjectAnalysis(initialPrompt, DEFAULT_PROJECT_ID);
+      }
+    })();
+  }, [autoLoad, initialPrompt, refreshVcsStatus, runProjectAnalysis, pushLog]);
+
+  // Re-fetch audit whenever acting reviewer role changes (demonstrates real RBAC 403 for developer).
+  const handleActorRoleChange = useCallback(
+    (nextRole: ActorRole, nextEmail: string) => {
+      setActorRole(nextRole);
+      setActorEmail(nextEmail);
+      void refreshAudit(projectId, nextRole, nextEmail).then((report) => {
+        if (report) {
+          pushLog(
+            "HUMAN_REVIEWER",
+            `Switched identity to ${nextRole} (${nextEmail}) — audit ledger accessible (${report.chain.verified ? "VERIFIED" : "BROKEN"}).`,
+            "info",
+          );
+        } else if (nextRole === "developer") {
+          pushLog(
+            "HUMAN_REVIEWER",
+            `Switched identity to developer (${nextEmail}) — GET /api/projects/${projectId}/audit denied (403 FORBIDDEN).`,
+            "warn",
+          );
+        }
+      });
+    },
+    [projectId, refreshAudit, pushLog],
+  );
+
+  // Execute a single task via POST /api/tasks/[id]/execute
+  const executeSingleTask = useCallback(
+    async (task: DashboardTask) => {
+      setActivePipelineId(task.id);
+      setComponents((prev) =>
+        prev.map((c) => (c.id === task.id ? { ...c, status: "RUNNING", progress: 35 } : c)),
+      );
       pushLog(
-        "HUMAN_REVIEWER",
-        `${decision === "approve" ? "APPROVED" : "REJECTED"} "${task.name}" as ${
-          gateIdentity.role
-        } — audit #${payload?.entry?.id ?? "?"} · sha256 ${entryHash.slice(0, 12)}… · chain ${
-          chainVerified ? "VERIFIED" : "BROKEN"
-        }`,
-        decision === "approve" ? "success" : "danger"
+        "AI_AGENT",
+        `Executing "${task.title}" via POST /api/tasks/${task.id}/execute (${task.riskLevel} risk)...`,
+        "info",
       );
 
-      for (const warning of payload?.sideEffects?.warnings ?? []) {
+      try {
+        const result = await executeTaskApi(
+          task.id,
+          {
+            projectId: task.projectId,
+            title: task.title,
+            prompt: task.recommendedAction || task.title,
+            riskTier: task.riskLevel,
+            riskScore: task.riskScore,
+            whyRisky: task.whyRisky,
+            whatCouldGoWrong: task.whatCouldGoWrong,
+            recommendedAction: task.recommendedAction,
+            recommendedMitigations: task.recommendedMitigations,
+            selectedMitigations: [],
+          },
+          { fetcher },
+        );
+
+        const verifLines: string[] = [];
+        if (result.verification) {
+          verifLines.push(`Overall verification: ${result.verification.status}`);
+          if (result.verification.staticCheck) {
+            verifLines.push(
+              `Static check (${result.verification.staticCheck.mode ?? "unknown"}): ${result.verification.staticCheck.status ?? "UNKNOWN"}`,
+            );
+          }
+          if (result.verification.tests) {
+            verifLines.push(
+              `Sandbox tests (${result.verification.tests.mode ?? "unknown"}): ${result.verification.tests.status ?? "UNKNOWN"}${
+                result.verification.tests.reason ? ` — ${result.verification.tests.reason}` : ""
+              }`,
+            );
+          }
+        }
+
+        let nextStatus: UiTaskStatus = "COMPLETED";
+        if (result.state === "BLOCKED_APPROVAL") nextStatus = "BLOCKED_APPROVAL";
+        else if (result.state === "REJECTED") nextStatus = "REJECTED";
+        else if (result.state === "PEER_REVIEW") nextStatus = "PEER_REVIEW";
+        else if (result.state === "VERIFICATION_PENDING") nextStatus = "VERIFICATION_PENDING";
+        else if (result.state === "FAILED") nextStatus = "FAILED";
+
+        setComponents((prev) =>
+          prev.map((c) => {
+            if (c.id !== task.id) return c;
+            return {
+              ...c,
+              status: nextStatus,
+              progress: result.blocked ? 0 : 100,
+              approvedByHuman: result.approvalStatus === "APPROVED",
+              generatedCode: result.generatedCode ?? c.generatedCode,
+              diff: result.diff ?? c.diff,
+              verificationSummary: verifLines,
+              pipelineEvents: result.events ?? [],
+              approvalEntryId: result.approvalEntryId ?? c.approvalEntryId,
+              approvalEntryHash: result.approvalEntryHash ?? c.approvalEntryHash,
+            };
+          }),
+        );
+
+        if (result.blocked) {
+          pushLog("RISK_ENGINE", `Intercepted "${task.title}": ${result.message}`, "danger");
+        } else {
+          pushLog(
+            "AI_AGENT",
+            `"${task.title}" -> ${result.state}: ${result.message}`,
+            nextStatus === "FAILED" ? "danger" : nextStatus === "PEER_REVIEW" ? "warn" : "success",
+          );
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        setComponents((prev) =>
+          prev.map((c) => (c.id === task.id ? { ...c, status: "FAILED", progress: 0 } : c)),
+        );
+        pushLog("AI_AGENT", `Execution failed for "${task.title}": ${msg}`, "danger");
+      } finally {
+        setActivePipelineId(null);
+      }
+    },
+    [fetcher, pushLog],
+  );
+
+  // Step 4: Start tiered development pipeline (LOW + MEDIUM via real API; HIGH intercepted)
+  const handleStartDevelopment = useCallback(async () => {
+    if (isDeveloping || phase === "ANALYZING") return;
+    setIsDeveloping(true);
+
+    const highBlocked = components.filter(
+      (c) => c.riskLevel === "HIGH" && !c.approvedByHuman && c.status !== "REJECTED",
+    );
+    if (highBlocked.length > 0) {
+      setComponents((prev) =>
+        prev.map((c) =>
+          c.riskLevel === "HIGH" && !c.approvedByHuman && c.status !== "REJECTED"
+            ? { ...c, status: "BLOCKED_APPROVAL" }
+            : c,
+        ),
+      );
+      pushLog(
+        "RISK_ENGINE",
+        `Human Approval Gate enforced: blocked ${highBlocked.length} HIGH-risk task(s) from auto-generation.`,
+        "danger",
+      );
+    }
+
+    const runnable = components.filter(
+      (c) =>
+        (c.riskLevel === "LOW" || c.riskLevel === "MEDIUM" || (c.riskLevel === "HIGH" && c.approvedByHuman)) &&
+        c.status !== "COMPLETED" &&
+        c.status !== "PEER_REVIEW" &&
+        c.status !== "VERIFICATION_PENDING" &&
+        c.status !== "REJECTED",
+    );
+
+    if (runnable.length === 0) {
+      pushLog("AI_AGENT", "No pending runnable tasks (LOW/MEDIUM or approved HIGH) to execute.", "info");
+      setIsDeveloping(false);
+      return;
+    }
+
+    try {
+      for (const task of runnable) {
+        await executeSingleTask(task);
+      }
+    } finally {
+      setIsDeveloping(false);
+    }
+  }, [isDeveloping, phase, components, executeSingleTask, pushLog]);
+
+  // Request GitHub PR via POST /api/vcs/pull-request
+  const handleCreatePullRequest = useCallback(
+    async (task: DashboardTask, openBlockedDraftPr = false) => {
+      pushLog(
+        "VCS",
+        `Requesting GitHub PR for "${task.title}" (${task.riskLevel} policy) via POST /api/vcs/pull-request...`,
+        "info",
+      );
+
+      try {
+        const result = await requestTaskPullRequestApi(
+          {
+            taskId: task.id,
+            projectId: task.projectId,
+            title: task.title,
+            prompt: task.recommendedAction || task.title,
+            riskTier: task.riskLevel,
+            riskScore: task.riskScore,
+            whyRisky: task.whyRisky,
+            whatCouldGoWrong: task.whatCouldGoWrong,
+            recommendedAction: task.recommendedAction,
+            blastRadius: task.blastRadius,
+            recommendedMitigations: task.recommendedMitigations,
+            verificationStatus:
+              task.status === "COMPLETED"
+                ? "PASS"
+                : task.status === "FAILED"
+                  ? "FAIL"
+                  : task.status === "VERIFICATION_PENDING"
+                    ? "SKIPPED"
+                    : undefined,
+            ...(vcsRepoInput.trim() ? { repo: vcsRepoInput.trim() } : {}),
+            ...(openBlockedDraftPr ? { openBlockedDraftPr: true } : {}),
+          },
+          { fetcher },
+        );
+
+        setComponents((prev) =>
+          prev.map((c) => {
+            if (c.id !== task.id) return c;
+            return {
+              ...c,
+              prState: {
+                status: result.status,
+                message: result.message,
+                policy: result.policy,
+                pr: result.pr,
+                warnings: result.warnings ?? [],
+                githubConfigured: result.githubConfigured,
+                updatedAt: formatTimestamp(),
+              },
+            };
+          }),
+        );
+
+        if (result.ok && result.pr) {
+          pushLog(
+            "VCS",
+            `${result.pr.draft ? "Draft" : "Ready-to-merge"} PR #${result.pr.number} created for "${task.title}": ${result.pr.htmlUrl}`,
+            "success",
+          );
+        } else if (result.status === "missing_token") {
+          pushLog("VCS", `GITHUB_TOKEN missing for "${task.title}": ${result.message}`, "warn");
+        } else if (result.status === "blocked") {
+          pushLog("VCS", `PR blocked for "${task.title}": ${result.message}`, "danger");
+        } else {
+          pushLog("VCS", `PR creation notice for "${task.title}": ${result.message}`, "warn");
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        pushLog("VCS", `VCS API request failed for "${task.title}": ${msg}`, "danger");
+      }
+    },
+    [vcsRepoInput, fetcher, pushLog],
+  );
+
+  // Open Approval Drawer for a task
+  const openApprovalDrawerForTask = useCallback((taskId: string) => {
+    setApprovalDrawerTaskId(taskId);
+    setApprovalDrawerOpen(true);
+  }, []);
+
+  // Handle decision recorded inside ApprovalDrawer
+  const handleDecisionRecorded = useCallback(
+    (event: ApprovalDecisionEvent) => {
+      setComponents((prev) =>
+        prev.map((task) => {
+          if (task.id !== event.taskId) return task;
+          if (event.decision === "APPROVED") {
+            return {
+              ...task,
+              status: "APPROVED",
+              progress: 0,
+              approvedByHuman: true,
+              approvalEntryId: event.entryId,
+              approvalEntryHash: event.entryHash,
+              prState:
+                task.prState.status === "blocked"
+                  ? {
+                      ...task.prState,
+                      status: "idle",
+                      message: "Human Approval Gate cleared — ready for guardrailed PR.",
+                    }
+                  : task.prState,
+            };
+          }
+          return {
+            ...task,
+            status: "REJECTED",
+            progress: 0,
+            approvedByHuman: false,
+            approvalEntryId: event.entryId,
+            approvalEntryHash: event.entryHash,
+          };
+        }),
+      );
+
+      pushLog(
+        "HUMAN_REVIEWER",
+        `${event.decision} task ${event.taskId} — audit #${event.entryId} · sha256 ${event.entryHash.slice(0, 12)}… · chain ${event.chainVerified ? "VERIFIED" : "BROKEN"}`,
+        event.decision === "APPROVED" ? "success" : "danger",
+      );
+      for (const warning of event.warnings) {
         pushLog("RISK_ENGINE", warning, "warn");
       }
+    },
+    [pushLog],
+  );
 
-      if (decision === "approve") {
-        setComponents((prev) =>
-          prev.map((c) =>
-            c.id === id
-              ? { ...c, status: "BUILDING", progress: 20, approvedByHuman: true }
-              : c
-          )
-        );
-        setAcknowledged((prev) => ({ ...prev, [id]: [] }));
-        queueRef.current.push(id);
-        drainQueue();
-      } else {
-        queueRef.current = queueRef.current.filter((item) => item !== id);
-        setComponents((prev) =>
-          prev.map((c) =>
-            c.id === id
-              ? { ...c, status: "REJECTED", progress: 0, approvedByHuman: false }
-              : c
-          )
-        );
-      }
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      pushLog(
-        "HUMAN_REVIEWER",
-        `Governance API unreachable (${detail}) — "${task.name}" stays locked in the Human Gate.`,
-        "danger"
-      );
-    } finally {
-      setGateBusy((prev) => ({ ...prev, [id]: false }));
-    }
-  };
+  // Export real audit ledger (JSON download or CSV download)
+  const handleExportAudit = useCallback(
+    async (format: "json" | "csv") => {
+      try {
+        if (format === "csv") {
+          const csvText = await fetchProjectAuditCsvApi(projectId, { role: actorRole, email: actorEmail }, { fetcher });
+          const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
+          const href = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = href;
+          anchor.download = `${projectId}-audit.csv`;
+          document.body.appendChild(anchor);
+          anchor.click();
+          document.body.removeChild(anchor);
+          URL.revokeObjectURL(href);
+          pushLog(
+            "HUMAN_REVIEWER",
+            `Exported compliance CSV from GET /api/projects/${projectId}/audit?format=csv.`,
+            "success",
+          );
+          return;
+        }
 
-  const handleApproveTask = (id: string) => {
-    void submitGateDecision(id, "approve");
-  };
-
-  const handleRejectTask = (id: string) => {
-    void submitGateDecision(id, "reject");
-  };
-
-  // Export the real audit ledger for the demo project (JSON summary or CSV file).
-  const handleExportAudit = async (format: "json" | "csv") => {
-    const url = `/api/projects/demo-project/audit${format === "csv" ? "?format=csv" : ""}`;
-    try {
-      const response = await fetch(url, {
-        headers: { "x-actor-email": gateIdentity.email, "x-actor-role": gateIdentity.role },
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        pushLog(
-          "HUMAN_REVIEWER",
-          `Audit export denied (HTTP ${response.status}) as ${gateIdentity.role}.`,
-          "danger"
-        );
-        return;
-      }
-
-      if (format === "csv") {
-        const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+        const report = await fetchProjectAuditApi(projectId, { role: actorRole, email: actorEmail }, { fetcher });
+        setAuditReport(report);
+        setAuditError(null);
+        const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json;charset=utf-8" });
         const href = URL.createObjectURL(blob);
         const anchor = document.createElement("a");
         anchor.href = href;
-        anchor.download = "demo-project-audit.csv";
+        anchor.download = `${projectId}-audit.json`;
+        document.body.appendChild(anchor);
         anchor.click();
+        document.body.removeChild(anchor);
         URL.revokeObjectURL(href);
-        pushLog("HUMAN_REVIEWER", "Audit CSV exported from /api/projects/demo-project/audit.", "info");
-        return;
+        pushLog(
+          "HUMAN_REVIEWER",
+          `Exported compliance JSON (${report.entries.length} entries · chain ${report.chain.verified ? "VERIFIED" : "BROKEN"}).`,
+          report.chain.verified ? "success" : "danger",
+        );
+      } catch (error) {
+        const msg =
+          error instanceof ApiClientError ? error.message : error instanceof Error ? error.message : String(error);
+        pushLog("HUMAN_REVIEWER", `Audit ${format.toUpperCase()} export denied/failed: ${msg}`, "danger");
       }
+    },
+    [projectId, actorRole, actorEmail, fetcher, pushLog],
+  );
 
-      const report = JSON.parse(text) as {
-        entries?: unknown[];
-        chain?: { verified?: boolean };
-      };
-      pushLog(
-        "HUMAN_REVIEWER",
-        `Audit ledger: ${report.entries?.length ?? 0} decision(s) · hash chain ${
-          report.chain?.verified ? "VERIFIED" : "BROKEN / TAMPERED"
-        }.`,
-        report.chain?.verified ? "success" : "danger"
-      );
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      pushLog("HUMAN_REVIEWER", `Audit export failed (${detail}).`, "danger");
-    }
-  };
-
-  const handleResetDemo = () => {
-    queueRef.current = [];
-    processingRef.current = false;
-    setIsDeveloping(false);
-    setActivePipelineId(null);
-    setAcknowledged({});
-    setRationales({});
-    setGateBusy({});
+  const handleReset = useCallback(() => {
     setPrompt(DEFAULT_PROMPT);
-    setComponents(buildSimulatedComponents(DEFAULT_PROMPT));
-    setSelectedId("authentication");
     setFilterRisk("ALL");
-    setPhase("READY");
+    setApprovalDrawerOpen(false);
+    setAuditDrawerOpen(false);
     setAuditLogs([
       {
         id: `reset-${Date.now()}`,
-        timestamp: formatTime(),
+        timestamp: formatTimestamp(),
         actor: "RISK_ENGINE",
-        message: "Demo reset to initial baseline.",
+        message:
+          "Workspace reset — re-querying POST /api/projects/analyze and GET /api/projects/demo-project/audit.",
         level: "info",
       },
     ]);
-  };
+    void runProjectAnalysis(DEFAULT_PROMPT, DEFAULT_PROJECT_ID);
+  }, [runProjectAnalysis]);
+
+  const selectedCodeDiffFiles = useMemo<CodeDiffFile[]>(() => {
+    if (!selectedComponent) return [];
+    if (selectedComponent.generatedCode?.files?.length) {
+      return selectedComponent.generatedCode.files.map((f) => ({
+        path: f.path,
+        content: f.content,
+        kind: f.kind,
+      }));
+    }
+    return [
+      {
+        path: `src/${selectedComponent.id}.ts`,
+        kind: "implementation",
+        content: `// Task: ${selectedComponent.title} (${selectedComponent.riskLevel} RISK)\n// Status: ${selectedComponent.status}\n// Recommended Action: ${selectedComponent.recommendedAction}\n//\n// Click "Generate Code & Run Checks" to synthesize implementation & Vitest test files\n// via POST /api/tasks/${selectedComponent.id}/execute.\n`,
+      },
+    ];
+  }, [selectedComponent]);
 
   return (
     <div className="min-h-screen bg-[#070b12] text-slate-100 selection:bg-cyan-500/30 selection:text-cyan-200">
-      {/* Subtle Top Grid Glow */}
+      {/* Ambient Radial Glow */}
       <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,rgba(34,211,238,0.08),transparent_55%)]" />
 
-      {/* Header */}
+      {/* Sticky Header */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#070b12]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
@@ -890,47 +1046,114 @@ export default function App() {
                 <h1 className="text-base font-semibold tracking-tight text-white sm:text-lg">
                   Risk-Aware AI Development
                 </h1>
-                <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-300">
-                  MVP PROTOTYPE • SIMULATED LOCAL LOGIC
+                <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                  PHASE 4 • LIVE API WORKSPACE
                 </span>
+                {auditReport && (
+                  <button
+                    type="button"
+                    onClick={() => setAuditDrawerOpen(true)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] transition ${
+                      auditReport.chain.verified
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                        : "border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                    }`}
+                  >
+                    {auditReport.chain.verified ? (
+                      <ShieldCheck className="h-3 w-3" />
+                    ) : (
+                      <ShieldAlert className="h-3 w-3" />
+                    )}
+                    {auditReport.chain.verified ? "Audit Chain Verified" : "Audit Chain Broken"} (
+                    {auditReport.chain.checked})
+                  </button>
+                )}
               </div>
               <p className="text-xs text-slate-400">
-                &ldquo;Let AI Build. Let Risk Decide.&rdquo; — Not a production platform or real security scanner.
+                &ldquo;Let AI Build. Let Risk Decide.&rdquo; — Real Risk Engine, Human Approval Gate, Audit Ledger &amp; Octokit VCS.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={handleResetDemo}
+              type="button"
+              onClick={() => setAuditDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:text-white"
+            >
+              <FileCheck2 className="h-3.5 w-3.5 text-cyan-400" />
+              Audit Ledger
+            </button>
+            <button
+              type="button"
+              onClick={handleReset}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:text-white"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Reset Demo
+              Reset
             </button>
             <button
-              onClick={handleStartDevelopment}
-              disabled={isDeveloping || phase === "ANALYZING"}
+              type="button"
+              onClick={() => void handleStartDevelopment()}
+              disabled={isDeveloping || phase === "ANALYZING" || components.length === 0}
               className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.3)] transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              {isDeveloping ? "Developing..." : "Start Development"}
+              {isDeveloping ? "Running Pipeline…" : "Start Development"}
             </button>
           </div>
         </div>
       </header>
 
       <main className="relative mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {/* Step 1: Project Input */}
+        {/* VCS Status Banner — fails gracefully & never silent when GITHUB_TOKEN is missing */}
+        {vcsConfig && !vcsConfig.githubConfigured && (
+          <div
+            data-testid="vcs-token-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-950/20 px-4 py-2.5 text-xs text-amber-200"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                <strong className="font-semibold">VCS Graceful Mode:</strong>{" "}
+                {vcsConfig.reason ?? "GITHUB_TOKEN is not configured."}
+              </span>
+            </div>
+            <span className="font-mono text-[10px] text-amber-300/80">
+              LOW: ready PR · MEDIUM: draft PR · HIGH: gated/blocked PR
+            </span>
+          </div>
+        )}
+
+        {/* Step 1: Project Requirements Input & SSE Scanner */}
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-slate-400">
               <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-              Step 1 — Project Requirements Input
+              1 — Requirement Decomposition &amp; Risk Analysis (POST /api/projects/analyze)
             </div>
-            <span className="font-mono text-[11px] text-slate-500">
-              Central Thesis: Autonomy scales inversely with risk
-            </span>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500">
+              {analysisSource && <span>engine: {analysisSource}</span>}
+              {persistedMode && <span>· store: {persistedMode}</span>}
+            </div>
+          </div>
+
+          <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-[10px] uppercase text-slate-500">Presets:</span>
+            {PROMPT_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => {
+                  setPrompt(preset.prompt);
+                  void runProjectAnalysis(preset.prompt, projectId);
+                }}
+                disabled={phase === "ANALYZING"}
+                className="rounded-md border border-slate-800 bg-[#0b111c] px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-200 disabled:opacity-50"
+              >
+                {preset.label}
+              </button>
+            ))}
           </div>
 
           <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
@@ -938,122 +1161,125 @@ export default function App() {
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={2}
+              aria-label="Project requirements prompt"
               className="w-full flex-1 resize-none rounded-lg border border-slate-800 bg-[#0b111c] px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-cyan-500/60 focus:ring-2 focus:ring-cyan-500/15"
-              placeholder="Describe the software system you want AI to build..."
+              placeholder="Describe the software system you want AI to build (min 8 characters)..."
             />
             <button
-              onClick={handleAnalyzeProject}
+              type="button"
+              onClick={() => void runProjectAnalysis(prompt, projectId)}
               disabled={phase === "ANALYZING"}
               className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-5 py-2.5 text-sm font-medium text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
             >
               <Cpu className="h-4 w-4" />
-              {phase === "ANALYZING" ? "Analyzing..." : "Analyze Project"}
+              {phase === "ANALYZING" ? "Analyzing via API…" : "Analyze Project"}
             </button>
           </div>
 
-          {/* Step 2: Animated AI Analysis Bar */}
-          {phase === "ANALYZING" && (
-            <div className="mt-4 rounded-lg border border-cyan-500/25 bg-cyan-950/20 p-3.5">
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="flex items-center gap-2 font-mono text-cyan-300">
-                  <Activity className="h-3.5 w-3.5 animate-pulse" />
-                  {ANALYSIS_STAGES[analysisStep]}
-                </span>
-                <span className="font-mono text-cyan-400">{analysisProgress}%</span>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className="h-full rounded-full bg-cyan-400 transition-all duration-500"
-                  style={{ width: `${analysisProgress}%` }}
-                />
-              </div>
+          {/* Framer Motion SSE Analysis Scanner */}
+          <AnalysisScanner
+            analyzing={phase === "ANALYZING"}
+            stages={analysisStages}
+            transport={analysisTransport}
+            progress={analysisProgress}
+            source={analysisSource}
+            requestId={requestId}
+          />
+
+          {phase === "ERROR" && analysisError && (
+            <div
+              role="alert"
+              className="mt-3 flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-200"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+              <span>{analysisError}</span>
             </div>
           )}
         </section>
 
-        {/* Step 3: Metrics Strip */}
+        {/* Step 2: Animated Risk Telemetry Strip */}
         <section className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Project Risk Score
-            </div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="font-mono text-2xl font-bold text-white">
-                {metrics.avgScore}
-              </span>
-              <span className="text-xs text-slate-500">/ 100</span>
-            </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 transition-all duration-500"
-                style={{ width: `${metrics.avgScore}%` }}
-              />
-            </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
+            <RadialRiskGauge score={metrics.avgScore} tier={metrics.overallTier} />
           </div>
 
-          <div className="rounded-xl border border-emerald-500/20 bg-emerald-950/15 p-4">
+          <motion.div layout className="rounded-xl border border-emerald-500/20 bg-emerald-950/15 p-4">
             <div className="text-[11px] font-medium uppercase tracking-wider text-emerald-300/80">
               Low Risk (Auto)
             </div>
-            <div className="mt-1.5 font-mono text-2xl font-bold text-emerald-300">
+            <motion.div
+              key={metrics.low}
+              initial={{ scale: 0.9 }}
+              animate={{ scale: 1 }}
+              className="mt-1.5 font-mono text-2xl font-bold text-emerald-300"
+            >
               {metrics.low}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-400">Eligible for auto-build</div>
-          </div>
+            </motion.div>
+            <div className="mt-1 text-[11px] text-slate-400">Ready-to-merge PR</div>
+          </motion.div>
 
-          <div className="rounded-xl border border-amber-500/20 bg-amber-950/15 p-4">
+          <motion.div layout className="rounded-xl border border-amber-500/20 bg-amber-950/15 p-4">
             <div className="text-[11px] font-medium uppercase tracking-wider text-amber-300/80">
               Medium Risk
             </div>
-            <div className="mt-1.5 font-mono text-2xl font-bold text-amber-300">
+            <motion.div
+              key={metrics.medium}
+              initial={{ scale: 0.9 }}
+              animate={{ scale: 1 }}
+              className="mt-1.5 font-mono text-2xl font-bold text-amber-300"
+            >
               {metrics.medium}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-400">Guardrailed review</div>
-          </div>
+            </motion.div>
+            <div className="mt-1 text-[11px] text-slate-400">Draft PR · peer review</div>
+          </motion.div>
 
-          <div className="rounded-xl border border-rose-500/20 bg-rose-950/15 p-4">
+          <motion.div layout className="rounded-xl border border-rose-500/20 bg-rose-950/15 p-4">
             <div className="text-[11px] font-medium uppercase tracking-wider text-rose-300/80">
               High Risk Gate
             </div>
-            <div className="mt-1.5 font-mono text-2xl font-bold text-rose-300">
+            <motion.div
+              key={metrics.high}
+              initial={{ scale: 0.9 }}
+              animate={{ scale: 1 }}
+              className="mt-1.5 font-mono text-2xl font-bold text-rose-300"
+            >
               {metrics.high}
-            </div>
+            </motion.div>
             <div className="mt-1 text-[11px] text-slate-400">
               {metrics.pendingApproval} awaiting human sign-off
             </div>
-          </div>
+          </motion.div>
 
           <div className="col-span-2 rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:col-span-1">
             <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Completed
+              Pipeline Progress
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold text-cyan-300">
               {metrics.completed}
-              <span className="text-sm font-normal text-slate-500">
-                /{components.length}
-              </span>
+              <span className="text-sm font-normal text-slate-500">/{components.length}</span>
             </div>
-            <div className="mt-1 text-[11px] text-slate-400">
-              {activePipelineId ? `Active: ${activePipelineId}` : "Pipeline idle"}
+            <div className="mt-1 truncate text-[11px] text-slate-400">
+              {activePipelineId ? `Running: ${activePipelineId}` : "Idle · ready"}
             </div>
           </div>
         </section>
 
-        {/* Main Workspace Grid: Risk Dashboard + Detailed Inspector */}
+        {/* Main Workspace Grid: Component Cards + Inspector & Monaco Diff Viewer */}
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Component List */}
-          <div className="space-y-3 lg:col-span-7">
+          <div className="space-y-3 lg:col-span-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-slate-400">
                 <Layers className="h-3.5 w-3.5 text-cyan-400" />
-                Step 3 & 4 — Risk Classification & Development Pipeline
+                2 — Decomposed Tasks ({filteredComponents.length})
               </div>
               <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/80 p-1">
                 {(["ALL", "LOW", "MEDIUM", "HIGH"] as const).map((tab) => (
                   <button
                     key={tab}
+                    type="button"
                     onClick={() => setFilterRisk(tab)}
-                    className={`rounded-md px-2.5 py-1 font-mono text-[11px] transition ${
+                    className={`rounded-md px-2 py-1 font-mono text-[11px] transition ${
                       filterRisk === tab
                         ? "bg-cyan-500/20 text-cyan-200"
                         : "text-slate-400 hover:text-slate-200"
@@ -1066,355 +1292,486 @@ export default function App() {
             </div>
 
             <div className="space-y-2.5">
-              {filteredComponents.map((comp) => {
-                const isSelected = selectedComponent?.id === comp.id;
-                return (
-                  <button
-                    key={comp.id}
-                    onClick={() => setSelectedId(comp.id)}
-                    className={`w-full rounded-xl border p-4 text-left transition ${
-                      isSelected
-                        ? "border-cyan-500/50 bg-slate-900 shadow-[0_0_0_1px_rgba(34,211,238,0.2)]"
-                        : "border-slate-800 bg-slate-900/50 hover:border-slate-700 hover:bg-slate-900/80"
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-white">{comp.name}</span>
-                        <RiskBadge level={comp.riskLevel} />
-                        <PolicyTag policy={comp.policy} />
+              <AnimatePresence mode="popLayout">
+                {filteredComponents.map((comp) => {
+                  const isSelected = selectedComponent?.id === comp.id;
+                  return (
+                    <motion.button
+                      key={comp.id}
+                      layout
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.2 }}
+                      type="button"
+                      onClick={() => setSelectedId(comp.id)}
+                      className={`w-full rounded-xl border p-4 text-left transition ${
+                        isSelected
+                          ? "border-cyan-500/50 bg-slate-900 shadow-[0_0_0_1px_rgba(34,211,238,0.2)]"
+                          : "border-slate-800 bg-slate-900/50 hover:border-slate-700 hover:bg-slate-900/80"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-white">{comp.title}</span>
+                          <RiskBadge level={comp.riskLevel} />
+                          <PolicyTag level={comp.riskLevel} />
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <StatusPill status={comp.status} />
+                          <ChevronRight
+                            className={`h-4 w-4 transition ${
+                              isSelected ? "text-cyan-400" : "text-slate-600"
+                            }`}
+                          />
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <StatusPill status={comp.status} />
-                        <ChevronRight
-                          className={`h-4 w-4 transition ${
-                            isSelected ? "text-cyan-400" : "text-slate-600"
-                          }`}
-                        />
+
+                      <p className="mt-1.5 line-clamp-2 text-xs text-slate-400">{comp.whyRisky}</p>
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="font-mono">{comp.category}</span>
+                        <div className="flex items-center gap-2">
+                          {comp.prState.pr?.htmlUrl && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-cyan-300">
+                              <GitPullRequest className="h-3 w-3" />
+                              PR #{comp.prState.pr.number}
+                            </span>
+                          )}
+                          <span className="font-mono">Score {comp.riskScore}/100</span>
+                        </div>
                       </div>
-                    </div>
+                    </motion.button>
+                  );
+                })}
+              </AnimatePresence>
 
-                    <p className="mt-1.5 text-xs text-slate-400">{comp.summary}</p>
-
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                      <span>Action: {comp.recommendedAction}</span>
-                      <span className="font-mono">Score {comp.riskScore}/100</span>
-                    </div>
-
-                    {(comp.status === "BUILDING" ||
-                      comp.status === "TESTING" ||
-                      comp.status === "COMPLETED") && (
-                      <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-slate-800">
-                        <div
-                          className={`h-full transition-all duration-300 ${
-                            comp.status === "COMPLETED"
-                              ? "bg-emerald-400"
-                              : "bg-cyan-400"
-                          }`}
-                          style={{ width: `${comp.progress}%` }}
-                        />
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
+              {filteredComponents.length === 0 && phase !== "ANALYZING" && (
+                <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-6 text-center text-xs text-slate-400">
+                  No tasks match the current filter. Click{" "}
+                  <strong className="text-slate-200">Analyze Project</strong> to decompose your prompt.
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Detailed Inspection Panel */}
-          <div className="lg:col-span-5">
-            {selectedComponent && (
-              <div className="sticky top-20 space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3.5">
+          {/* Detailed Task Inspector + Monaco Diff Viewer */}
+          <div className="lg:col-span-7">
+            {selectedComponent ? (
+              <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3.5">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold text-white">
-                        {selectedComponent.name}
+                        {selectedComponent.title}
                       </h2>
                       <RiskBadge level={selectedComponent.riskLevel} />
+                      <PolicyTag level={selectedComponent.riskLevel} />
                     </div>
                     <p className="mt-1 text-xs text-slate-400">
-                      {selectedComponent.summary}
+                      ID: <span className="font-mono text-slate-300">{selectedComponent.id}</span> ·
+                      Domain: <span className="font-mono text-slate-300">{selectedComponent.domain}</span>
                     </p>
                   </div>
                   <StatusPill status={selectedComponent.status} />
                 </div>
 
-                {/* 3 Mandatory Risk Explanations */}
-                <div className="space-y-3 text-xs">
+                {/* Threat Summary + Blast Radius Summary */}
+                <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-2">
                   <div className="rounded-lg border border-slate-800 bg-[#0b111c] p-3">
                     <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-semibold text-cyan-300">
                       <Info className="h-3.5 w-3.5" />
-                      1. WHY THIS RISK LEVEL
+                      WHY THIS RISK LEVEL
                     </div>
-                    <p className="leading-relaxed text-slate-300">
-                      {selectedComponent.whyRiskLevel}
-                    </p>
+                    <p className="leading-relaxed text-slate-300">{selectedComponent.whyRisky}</p>
                   </div>
-
                   <div className="rounded-lg border border-slate-800 bg-[#0b111c] p-3">
                     <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-semibold text-amber-300">
                       <AlertTriangle className="h-3.5 w-3.5" />
-                      2. WHAT COULD GO WRONG
+                      BLAST RADIUS ({selectedComponent.blastRadiusScore}/100)
                     </div>
-                    <p className="leading-relaxed text-slate-300">
-                      {selectedComponent.whatCouldGoWrong}
-                    </p>
-                  </div>
-
-                  <div className="rounded-lg border border-slate-800 bg-[#0b111c] p-3">
-                    <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-semibold text-emerald-300">
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                      3. RECOMMENDED AI ACTION
-                    </div>
-                    <p className="leading-relaxed text-slate-300">
-                      {selectedComponent.recommendedAction}
-                    </p>
+                    <p className="leading-relaxed text-slate-300">{selectedComponent.blastRadius}</p>
                   </div>
                 </div>
 
-                {/* Generated Code Preview */}
-                <div>
-                  <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
-                    <Code2 className="h-3.5 w-3.5 text-cyan-400" />
-                    Simulated Output Snippet
+                {selectedComponent.policyOverride && (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-950/20 px-3 py-2 font-mono text-[11px] text-rose-200">
+                    {selectedComponent.policyOverride}
                   </div>
-                  <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-[#060910] p-3 font-mono text-[11px] leading-relaxed text-cyan-200">
-                    <code>{selectedComponent.codeSnippet}</code>
-                  </pre>
+                )}
+
+                {/* Action Bar for Selected Task: Execute / Approval Drawer / Create PR */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedComponent.riskLevel === "HIGH" && !selectedComponent.approvedByHuman ? (
+                    <button
+                      type="button"
+                      onClick={() => openApprovalDrawerForTask(selectedComponent.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/20 px-3.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      Open Human Approval Drawer
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void executeSingleTask(selectedComponent)}
+                      disabled={activePipelineId !== null || selectedComponent.status === "REJECTED"}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+                    >
+                      <Terminal className="h-3.5 w-3.5" />
+                      {activePipelineId === selectedComponent.id
+                        ? "Running Phase 2 Pipeline…"
+                        : selectedComponent.generatedCode
+                          ? "Re-run Code & Verification"
+                          : "Generate Code & Run Checks"}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCreatePullRequest(selectedComponent)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:text-white"
+                  >
+                    <GitPullRequest className="h-3.5 w-3.5 text-cyan-400" />
+                    Request GitHub PR (
+                    {selectedComponent.riskLevel === "LOW"
+                      ? "Ready"
+                      : selectedComponent.riskLevel === "MEDIUM"
+                        ? "Draft"
+                        : selectedComponent.approvedByHuman
+                          ? "Approved"
+                          : "Blocked"}
+                    )
+                  </button>
+
+                  {selectedComponent.riskLevel === "HIGH" &&
+                    !selectedComponent.approvedByHuman &&
+                    selectedComponent.status !== "REJECTED" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCreatePullRequest(selectedComponent, true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 font-mono text-[11px] text-amber-200 transition hover:bg-amber-500/20"
+                      >
+                        Open Blocked Draft PR
+                      </button>
+                    )}
                 </div>
 
-                {/* Simulated Test Runner */}
+                {/* Monaco Code & Diff Viewer (Deliverable 2) */}
+                <CodeDiff
+                  taskId={selectedComponent.id}
+                  taskTitle={selectedComponent.title}
+                  files={selectedCodeDiffFiles}
+                  unifiedDiff={selectedComponent.diff}
+                  prUrl={selectedComponent.prState.pr?.htmlUrl ?? null}
+                  prDraft={selectedComponent.prState.pr?.draft}
+                  prStatus={
+                    selectedComponent.prState.status === "idle"
+                      ? selectedComponent.riskLevel === "HIGH" && !selectedComponent.approvedByHuman
+                        ? "PR blocked until Human Approval Gate clears"
+                        : selectedComponent.riskLevel === "MEDIUM"
+                          ? "Draft PR requiring peer review"
+                          : "Ready-to-merge PR eligible (never auto-merged)"
+                      : selectedComponent.prState.message
+                  }
+                  githubNotice={
+                    selectedComponent.prState.status === "missing_token"
+                      ? `${selectedComponent.prState.message}${
+                          selectedComponent.prState.warnings.length > 0
+                            ? ` · ${selectedComponent.prState.warnings.join(" · ")}`
+                            : ""
+                        }`
+                      : selectedComponent.prState.warnings.length > 0
+                        ? selectedComponent.prState.warnings.join(" · ")
+                        : vcsConfig && !vcsConfig.githubConfigured
+                          ? "GITHUB_TOKEN missing — PR creation will fail gracefully until configured."
+                          : null
+                  }
+                />
+
+                {/* Verification & Sandbox Output */}
                 <div>
                   <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
                     <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-                    Simulated Verification Tests
+                    Verification &amp; Sandbox Output
                   </div>
-                  <div className="rounded-lg border border-slate-800 bg-[#060910] p-3 font-mono text-[11px]">
-                    {selectedComponent.testOutput.length > 0 ? (
-                      selectedComponent.testOutput.map((line, i) => (
-                        <div key={i} className="text-emerald-300">
+                  <div className="space-y-1 rounded-lg border border-slate-800 bg-[#060910] p-3 font-mono text-[11px]">
+                    {selectedComponent.verificationSummary.length > 0 ? (
+                      selectedComponent.verificationSummary.map((line, i) => (
+                        <div
+                          key={i}
+                          className={
+                            line.includes("PASS")
+                              ? "text-emerald-300"
+                              : line.includes("SKIPPED")
+                                ? "text-amber-300"
+                                : line.includes("FAIL")
+                                  ? "text-rose-300"
+                                  : "text-slate-300"
+                          }
+                        >
                           {line}
                         </div>
                       ))
                     ) : (
                       <div className="text-slate-500">
-                        {selectedComponent.riskLevel === "HIGH" &&
-                        selectedComponent.status === "QUEUED_APPROVAL"
-                          ? "Locked until Human Gate approval."
-                          : "Awaiting pipeline execution..."}
+                        {selectedComponent.riskLevel === "HIGH" && !selectedComponent.approvedByHuman
+                          ? "Execution locked until Human Approval Gate clears."
+                          : 'Click "Generate Code & Run Checks" or "Start Development" to execute real static analysis & sandbox checks.'}
                       </div>
                     )}
                   </div>
                 </div>
               </div>
+            ) : (
+              <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/30 text-xs text-slate-400">
+                Run an analysis to inspect decomposed components and generated diffs.
+              </div>
             )}
           </div>
         </section>
 
-        {/* Step 5: Human Approval Gate */}
+        {/* Step 3: Human Approval Gate Queue (Replaces old inline 3-card gate with Drawer launcher!) */}
         <section className="space-y-3 rounded-xl border border-rose-500/25 bg-rose-950/10 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <UserCheck className="h-4 w-4 text-rose-400" />
               <h2 className="text-sm font-semibold uppercase tracking-wider text-rose-200">
-                Step 5 — Human Approval Gate (High-Risk Components)
+                3 — Human Approval Gate (High-Risk Interceptions)
               </h2>
             </div>
             <span className="font-mono text-xs text-rose-300/80">
-              AI is strictly barred from auto-merging these modules
+              RBAC enforced by POST /api/tasks/[id]/approve|reject · SHA-256 ledger
             </span>
           </div>
 
-          {/* Real governance wiring: identity selector + audit export */}
+          {/* Acting reviewer selector & Audit export bar */}
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-[#0b111c] px-3 py-2">
             <UserCheck className="h-3.5 w-3.5 text-slate-400" />
-            <label htmlFor="actor-role" className="text-[11px] text-slate-400">
+            <label htmlFor="workspace-actor-role" className="text-[11px] text-slate-400">
               Acting as
             </label>
             <select
-              id="actor-role"
+              id="workspace-actor-role"
               value={actorRole}
-              onChange={(e) => setActorRole(e.target.value as DemoActorRole)}
+              onChange={(e) => {
+                const next = DEFAULT_REVIEWER_IDENTITIES.find((i) => i.role === e.target.value);
+                handleActorRoleChange(e.target.value as ActorRole, next?.email ?? actorEmail);
+              }}
               className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 outline-none transition focus:border-cyan-500/60"
             >
-              {REVIEWER_IDENTITIES.map((identity) => (
+              {DEFAULT_REVIEWER_IDENTITIES.map((identity) => (
                 <option key={identity.role} value={identity.role}>
                   {identity.label}
                 </option>
               ))}
             </select>
             <span className="text-[11px] text-slate-500">
-              RBAC is enforced server-side by{" "}
-              <span className="font-mono text-slate-400">/api/tasks/[id]/approve|reject</span>{" "}
-              (developer → 403).
+              Role checked server-side (developer → 403).
             </span>
-            <div className="ml-auto flex items-center gap-1.5">
+
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
               <button
-                onClick={() => handleExportAudit("json")}
-                className="rounded border border-slate-700 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+                type="button"
+                onClick={() => void refreshAudit()}
+                disabled={auditLoading}
+                className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-cyan-500/50 hover:text-white disabled:opacity-50"
               >
+                <RefreshCw className={`h-3 w-3 ${auditLoading ? "animate-spin" : ""}`} />
+                Refresh Audit
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportAudit("json")}
+                className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+              >
+                <Download className="h-3 w-3" />
                 Audit JSON
               </button>
               <button
-                onClick={() => handleExportAudit("csv")}
-                className="rounded border border-slate-700 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-slate-500 hover:text-white"
+                type="button"
+                onClick={() => void handleExportAudit("csv")}
+                className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 font-mono text-[10px] text-slate-300 transition hover:border-slate-500 hover:text-white"
               >
+                <Download className="h-3 w-3" />
                 Audit CSV
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            {highRiskApprovalQueue.map((task) => (
-              <div
-                key={task.id}
-                className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0b111c] p-4"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-white">{task.name}</h3>
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        Risk Score: {task.riskScore}/100
-                      </p>
+          {/* Gated High-Risk Queue -> launches Approval Drawer */}
+          {gatedTasks.length > 0 ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {gatedTasks.map((task) => (
+                <motion.div
+                  key={task.id}
+                  layout
+                  className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0b111c] p-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-white">{task.title}</h3>
+                        <p className="font-mono text-[11px] text-slate-400">
+                          Score {task.riskScore}/100 · Blast Radius {task.blastRadiusScore}/100
+                        </p>
+                      </div>
+                      <StatusPill status={task.status} />
                     </div>
-                    <StatusPill status={task.status} />
+                    <p className="line-clamp-2 text-xs text-slate-300">{task.whyRisky}</p>
+                    {task.approvalEntryHash && (
+                      <div className="font-mono text-[10px] text-emerald-300">
+                        Audit #{task.approvalEntryId} · {task.approvalEntryHash.slice(0, 12)}…
+                      </div>
+                    )}
                   </div>
 
-                  <p className="text-xs leading-relaxed text-slate-300">
-                    {task.whyRiskLevel}
-                  </p>
-
-                  <div>
-                    <div className="mb-1 font-mono text-[10px] uppercase text-rose-300">
-                      Potential Consequences
-                    </div>
-                    <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-slate-400">
-                      {task.potentialConsequences.map((c, idx) => (
-                        <li key={idx}>{c}</li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div>
-                    <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[10px] uppercase text-emerald-300">
-                      <span>Recommended Security Measures</span>
-                      <span className="normal-case text-slate-500">acknowledge ≥ 1</span>
-                    </div>
-                    <ul className="space-y-0.5">
-                      {task.recommendedSecurityMeasures.map((m, idx) => {
-                        const checked = (acknowledged[task.id] ?? []).includes(m);
-                        return (
-                          <li key={idx}>
-                            <label className="flex cursor-pointer items-start gap-2 rounded px-1 py-0.5 text-[11px] text-slate-300 transition hover:bg-slate-800/50">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleMitigation(task.id, m)}
-                                className="mt-0.5 h-3 w-3 shrink-0 accent-emerald-400"
-                              />
-                              <span>{m}</span>
-                            </label>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor={`rationale-${task.id}`}
-                      className="mb-1 block font-mono text-[10px] uppercase text-slate-400"
+                  <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => openApprovalDrawerForTask(task.id)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/20 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30"
                     >
-                      Reviewer Rationale (written to the audit ledger)
-                    </label>
-                    <textarea
-                      id={`rationale-${task.id}`}
-                      rows={2}
-                      value={rationales[task.id] ?? DEFAULT_GATE_RATIONALE}
-                      onChange={(e) =>
-                        setRationales((prev) => ({ ...prev, [task.id]: e.target.value }))
-                      }
-                      className="w-full resize-none rounded-md border border-slate-800 bg-[#0b111c] px-2 py-1 text-[11px] text-slate-200 outline-none transition focus:border-cyan-500/50"
-                    />
+                      <Lock className="h-3.5 w-3.5" />
+                      Open Approval Drawer
+                    </button>
                   </div>
-                </div>
-
-                <div className="mt-4 flex items-center gap-2 border-t border-slate-800/80 pt-3">
-                  <button
-                    onClick={() => handleApproveTask(task.id)}
-                    disabled={
-                      task.status === "COMPLETED" ||
-                      task.status === "BUILDING" ||
-                      task.status === "TESTING" ||
-                      gateBusy[task.id] ||
-                      (acknowledged[task.id] ?? []).length === 0
-                    }
-                    title={
-                      (acknowledged[task.id] ?? []).length === 0
-                        ? "Acknowledge at least one mitigation to enable approval"
-                        : undefined
-                    }
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-200 border border-emerald-500/40 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {gateBusy[task.id] ? "Recording…" : "Approve & Queue"}
-                  </button>
-                  <button
-                    onClick={() => handleRejectTask(task.id)}
-                    disabled={
-                      task.status === "REJECTED" ||
-                      task.status === "COMPLETED" ||
-                      gateBusy[task.id]
-                    }
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 border border-rose-500/35 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Reject
-                  </button>
-                </div>
-                <p className="mt-1.5 font-mono text-[10px] text-slate-500">
-                  POST /api/tasks/{task.id}/approve|reject · sha256 chain
-                </p>
+                </motion.div>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/15 px-4 py-3 text-xs text-emerald-200">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                <span>
+                  No HIGH-risk components detected for this requirement. Deterministic policy engine allows LOW/MEDIUM autonomy only.
+                </span>
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </section>
 
-        {/* Compact Autonomy Audit Log */}
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-          <div className="mb-2.5 flex items-center justify-between">
-            <span className="font-mono text-xs font-medium uppercase tracking-wider text-slate-400">
-              Live Autonomy Audit Trail
-            </span>
-            <span className="font-mono text-[11px] text-slate-500">
-              Local Session Log
-            </span>
+        {/* Compact Live Session + Audit Status Log */}
+        <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 lg:col-span-2">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="flex items-center gap-1.5 font-mono text-xs font-medium uppercase tracking-wider text-slate-400">
+                <Activity className="h-3.5 w-3.5 text-cyan-400" />
+                Live Autonomy &amp; Governance Event Log
+              </span>
+              <span className="font-mono text-[11px] text-slate-500">Session Telemetry</span>
+            </div>
+            <div className="max-h-40 space-y-1.5 overflow-y-auto font-mono text-[11px]">
+              {auditLogs.map((entry) => {
+                const color =
+                  entry.level === "success"
+                    ? "text-emerald-300"
+                    : entry.level === "danger"
+                      ? "text-rose-300"
+                      : entry.level === "warn"
+                        ? "text-amber-300"
+                        : "text-slate-300";
+                return (
+                  <div key={entry.id} className="flex items-start gap-2">
+                    <span className="shrink-0 text-slate-500">[{entry.timestamp}]</span>
+                    <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-cyan-300">
+                      {entry.actor}
+                    </span>
+                    <span className={color}>{entry.message}</span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-          <div className="max-h-40 space-y-1.5 overflow-y-auto font-mono text-[11px]">
-            {auditLogs.map((entry) => {
-              const color =
-                entry.level === "success"
-                  ? "text-emerald-300"
-                  : entry.level === "danger"
-                  ? "text-rose-300"
-                  : entry.level === "warn"
-                  ? "text-amber-300"
-                  : "text-slate-300";
-              return (
-                <div key={entry.id} className="flex items-start gap-2">
-                  <span className="shrink-0 text-slate-500">[{entry.timestamp}]</span>
-                  <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.2 text-[10px] text-cyan-300">
-                    {entry.actor}
-                  </span>
-                  <span className={color}>{entry.message}</span>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-mono text-xs font-medium uppercase tracking-wider text-slate-400">
+                Audit Ledger Snapshot
+              </span>
+              <button
+                type="button"
+                onClick={() => setAuditDrawerOpen(true)}
+                className="inline-flex items-center gap-1 font-mono text-[11px] text-cyan-300 hover:text-cyan-200"
+              >
+                View All
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </div>
+            {auditError ? (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-2.5 text-[11px] text-amber-200">
+                {auditError}
+              </div>
+            ) : auditReport ? (
+              <div className="space-y-1.5 text-xs">
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
+                    auditReport.chain.verified
+                      ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+                      : "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                  }`}
+                >
+                  {auditReport.chain.verified ? (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  ) : (
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                  )}
+                  {auditReport.chain.verified ? "SHA-256 Chain Verified" : "Chain Broken"}
                 </div>
-              );
-            })}
+                <div className="font-mono text-[11px] text-slate-300">
+                  Decisions: {auditReport.chain.checked} · Store: {auditReport.store.kind}
+                </div>
+                <div className="truncate font-mono text-[10px] text-slate-500">
+                  Head: {auditReport.chain.headHash ?? "none"}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {auditReport.store.description ?? auditReport.store.note ?? "Local audit ledger"}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">No audit ledger loaded yet.</p>
+            )}
           </div>
         </section>
       </main>
+
+      {/* Human Approval Gate Slide-Over Drawer (Deliverable 3) */}
+      <ApprovalDrawer
+        open={approvalDrawerOpen}
+        task={approvalDrawerTask}
+        onClose={() => setApprovalDrawerOpen(false)}
+        actorRole={actorRole}
+        actorEmail={actorEmail}
+        onActorRoleChange={handleActorRoleChange}
+        auditReport={auditReport}
+        auditLoading={auditLoading}
+        auditError={auditError}
+        onAuditUpdated={(report, error) => {
+          setAuditReport(report);
+          setAuditError(error);
+          if (report) {
+            setComponents((prev) => applyAuditReportToTasks(prev, report));
+          }
+        }}
+        onRefreshAudit={async () => {
+          await refreshAudit();
+        }}
+        onDecisionRecorded={handleDecisionRecorded}
+        fetcher={fetcher}
+      />
+
+      {/* Full Governance Audit Ledger Drawer */}
+      <AuditLedgerDrawer
+        open={auditDrawerOpen}
+        projectId={projectId}
+        onClose={() => setAuditDrawerOpen(false)}
+        auditReport={auditReport}
+        auditLoading={auditLoading}
+        auditError={auditError}
+        onRefresh={() => void refreshAudit()}
+        onExportJson={() => void handleExportAudit("json")}
+        onExportCsv={() => void handleExportAudit("csv")}
+      />
     </div>
   );
 }

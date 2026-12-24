@@ -11,7 +11,7 @@ import type { Actor } from "../auth/actor";
 import type { Role } from "../auth/rbac";
 import type { RiskLevel } from "../risk/types";
 import type { TaskDataSource } from "../audit/types";
-import { findDemoTask } from "./demoCatalog";
+import { findAnalyzedGovernanceTask, findDemoTask } from "./demoCatalog";
 
 export interface GovernanceTask {
   id: string;
@@ -47,12 +47,12 @@ export interface GovernanceTaskRepository {
   setTaskStatus(taskId: string, status: DecisionTaskStatus): Promise<boolean>;
 }
 
-/** Read-only repository over the static demo catalog. */
+/** Read-only repository over the static demo catalog + analyzed task registry. */
 export class DemoTaskRepository implements GovernanceTaskRepository {
   readonly kind: TaskDataSource = "demo-catalog";
 
   async findTask(taskId: string): Promise<GovernanceTask | null> {
-    return findDemoTask(taskId);
+    return findDemoTask(taskId) ?? findAnalyzedGovernanceTask(taskId);
   }
 
   async resolveActor(actor: Actor): Promise<ResolvedActor | null> {

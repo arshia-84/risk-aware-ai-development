@@ -1,28 +1,60 @@
-// Trusted, server-side catalog for the `/demo` approval gate.
+// Trusted, server-side catalog & analyzed task registry for the governance layer.
 //
-// The prototype dashboard (`src/components/RiskAwareDemo.tsx`) renders simulated
-// HIGH-risk components. In production those components live in
-// `Project`/`TaskComponent` rows (see `lib/governance/prismaTasks.ts`), but the
-// demo has no database. To keep the governance pipeline honest, the demo's
-// HIGH-risk tasks and their recommended mitigations must come from a trusted
-// server-side source — never from the browser payload. That is this file.
+// Two sources live here:
+//   1. Static canonical `DEMO_TASKS` — the 3 baseline HIGH-risk demo tasks used
+//      by Phase 3 tests and README curl examples (`authentication`,
+//      `payment-integration`, `authorization-system`). Never modified.
+//   2. Dynamic analyzed-task registry — populated server-side whenever
+//      `POST /api/projects/analyze` runs in local/no-DB mode, so every HIGH or
+//      MEDIUM component analyzed from any prompt can be legitimately approved,
+//      rejected, audited, executed, and sent through VCS policy without a DB.
 //
-// Everything here is static and deterministic. The values mirror the demo's
-// `buildSimulatedComponents()` definitions (title, risk score, mitigations).
+// Analyzed tasks are kept on `globalThis` (shared across Next.js route chunks)
+// and persisted best-effort to `.governance/analyzed-tasks.json` when
+// `GOVERNANCE_AUDIT_STORE !== "memory"` (matching `FileAuditLedgerStore`).
 
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { TaskDataSource } from "../audit/types";
+import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
 import type { GovernanceTask } from "./tasks";
 
 /** Synthetic project id used by the demo; `GET /api/projects/demo-project/audit`. */
 export const DEMO_PROJECT_ID = "demo-project";
 
-export const DEMO_TASKS: readonly GovernanceTask[] = [
+export interface StoredTaskDetail extends GovernanceTask {
+  domain?: string;
+  category?: ComponentCategory;
+  whyRisky?: string;
+  whatCouldGoWrong?: string;
+  blastRadius?: string;
+  blastRadiusScore?: number;
+  affectedLayers?: string[];
+  riskDimensions?: RiskDimensions;
+  recommendedAction?: string;
+  potentialConsequences?: string[];
+}
+
+export const DEMO_TASKS: readonly StoredTaskDetail[] = [
   {
     id: "authentication",
     projectId: DEMO_PROJECT_ID,
     title: "Authentication",
+    domain: "security",
+    category: "SECURITY",
     prompt: "Implement session issuance with password hashing, MFA review, and HttpOnly/SameSite cookie attributes.",
     riskLevel: "HIGH",
     riskScore: 88,
+    whyRisky: "Auth flaws compromise every user account simultaneously; AI-generated token or cookie logic carries high cryptographic risk.",
+    whatCouldGoWrong: "Weak session TTLs, missing HttpOnly/SameSite flags, timing leaks, or broken refresh-token rotation.",
+    blastRadius: "CRITICAL (88/100) across [frontend, backend, database] — Auth/AuthZ 92/100, Data Sensitivity 75/100, External API 40/100, Infra/Schema 45/100.",
+    blastRadiusScore: 88,
+    affectedLayers: ["frontend", "backend", "database"],
+    recommendedAction: "HOLD — Requires human security approval before code generation or PR merge.",
+    potentialConsequences: [
+      "Account takeover (ATO) across user base",
+      "Replayable session tokens after logout",
+    ],
     recommendedMitigations: [
       "Argon2id/bcrypt hashing & short-lived access tokens",
       "HttpOnly, Secure, SameSite=Lax cookies + MFA review",
@@ -33,9 +65,21 @@ export const DEMO_TASKS: readonly GovernanceTask[] = [
     id: "payment-integration",
     projectId: DEMO_PROJECT_ID,
     title: "Payment Integration",
+    domain: "financial",
+    category: "PAYMENTS",
     prompt: "Implement billing webhook verification with raw-body HMAC signature checks and idempotent subscription reconciliation.",
     riskLevel: "HIGH",
     riskScore: 94,
+    whyRisky: "Direct financial impact: bugs can double-charge customers, grant unpaid upgrades, or drop webhook reconciliation.",
+    whatCouldGoWrong: "Missing webhook HMAC verification allowing forged paid events, or non-idempotent retries causing duplicate charges.",
+    blastRadius: "CRITICAL (94/100) across [backend, frontend, external-ap] — Financial/Billing 96/100, External API 72/100, Data Sensitivity 78/100.",
+    blastRadiusScore: 94,
+    affectedLayers: ["backend", "frontend", "external-ap"],
+    recommendedAction: "HOLD — Requires human finance/security sign-off before code generation or PR merge.",
+    potentialConsequences: [
+      "Direct revenue loss or unauthorized refunds",
+      "Chargebacks and compliance/PCI audit failures",
+    ],
     recommendedMitigations: [
       "Verify raw-body webhook HMAC signatures",
       "Enforce idempotency keys & ledger reconciliation",
@@ -46,9 +90,21 @@ export const DEMO_TASKS: readonly GovernanceTask[] = [
     id: "authorization-system",
     projectId: DEMO_PROJECT_ID,
     title: "Authorization System",
+    domain: "security",
+    category: "SECURITY",
     prompt: "Implement a default-deny RBAC/ABAC policy engine with a centralized permission matrix and IDOR test coverage.",
     riskLevel: "HIGH",
     riskScore: 91,
+    whyRisky: "Authorization bypasses (IDOR / privilege escalation) let authenticated users read or mutate restricted resources.",
+    whatCouldGoWrong: "Default-allow fallbacks, missing ownership checks on delete/export routes, or stale role caches.",
+    blastRadius: "CRITICAL (91/100) across [backend, frontend, database] — Auth/AuthZ 95/100, Data Sensitivity 68/100, External API 45/100.",
+    blastRadiusScore: 91,
+    affectedLayers: ["backend", "frontend", "database"],
+    recommendedAction: "HOLD — Requires human authorization policy review before code generation or PR merge.",
+    potentialConsequences: [
+      "Privilege escalation from member to workspace admin",
+      "Unauthorized export or deletion of sensitive projects",
+    ],
     recommendedMitigations: [
       "Default-deny policy evaluation on every route",
       "Centralized permission matrix + IDOR test suite",
@@ -57,6 +113,138 @@ export const DEMO_TASKS: readonly GovernanceTask[] = [
   },
 ];
 
-export function findDemoTask(taskId: string): GovernanceTask | null {
+const GLOBAL_REGISTRY_KEY = "__raad_analyzed_task_registry__";
+const MAX_REGISTERED_TASKS = 250;
+
+type RegistryGlobal = typeof globalThis & {
+  [GLOBAL_REGISTRY_KEY]?: Map<string, StoredTaskDetail>;
+};
+
+function getRegistryMap(): Map<string, StoredTaskDetail> {
+  const g = globalThis as RegistryGlobal;
+  if (!g[GLOBAL_REGISTRY_KEY]) {
+    g[GLOBAL_REGISTRY_KEY] = new Map<string, StoredTaskDetail>();
+  }
+  return g[GLOBAL_REGISTRY_KEY];
+}
+
+function analyzedTasksFilePath(env: NodeJS.ProcessEnv = process.env): string | null {
+  const storeMode = (env.GOVERNANCE_AUDIT_STORE ?? "file").trim().toLowerCase();
+  if (storeMode === "memory") return null;
+  if (env.GOVERNANCE_ANALYZED_TASKS_PATH?.trim()) return env.GOVERNANCE_ANALYZED_TASKS_PATH.trim();
+  if (env.GOVERNANCE_AUDIT_LEDGER_PATH?.trim()) {
+    return path.join(path.dirname(env.GOVERNANCE_AUDIT_LEDGER_PATH.trim()), "analyzed-tasks.json");
+  }
+  return path.join(process.cwd(), ".governance", "analyzed-tasks.json");
+}
+
+let loadedFromDiskForPath: string | null = null;
+
+function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
+  const filePath = analyzedTasksFilePath(env);
+  if (!filePath || loadedFromDiskForPath === filePath) return;
+  loadedFromDiskForPath = filePath;
+  if (!existsSync(filePath)) return;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+    if (!Array.isArray(parsed)) return;
+    const map = getRegistryMap();
+    for (const raw of parsed) {
+      if (!raw || typeof raw !== "object") continue;
+      const candidate = raw as Partial<StoredTaskDetail>;
+      if (typeof candidate.id !== "string" || typeof candidate.title !== "string") continue;
+      if (typeof candidate.riskLevel !== "string") continue;
+      map.set(candidate.id, {
+        id: candidate.id,
+        projectId: typeof candidate.projectId === "string" ? candidate.projectId : DEMO_PROJECT_ID,
+        title: candidate.title,
+        prompt: typeof candidate.prompt === "string" ? candidate.prompt : candidate.title,
+        riskLevel: candidate.riskLevel as RiskLevel,
+        riskScore: typeof candidate.riskScore === "number" ? candidate.riskScore : 0,
+        recommendedMitigations: Array.isArray(candidate.recommendedMitigations)
+          ? candidate.recommendedMitigations.filter((m): m is string => typeof m === "string")
+          : [],
+        source: (candidate.source as TaskDataSource) ?? "demo-catalog",
+        domain: typeof candidate.domain === "string" ? candidate.domain : undefined,
+        category: candidate.category,
+        whyRisky: typeof candidate.whyRisky === "string" ? candidate.whyRisky : undefined,
+        whatCouldGoWrong: typeof candidate.whatCouldGoWrong === "string" ? candidate.whatCouldGoWrong : undefined,
+        blastRadius: typeof candidate.blastRadius === "string" ? candidate.blastRadius : undefined,
+        blastRadiusScore: typeof candidate.blastRadiusScore === "number" ? candidate.blastRadiusScore : undefined,
+        affectedLayers: Array.isArray(candidate.affectedLayers) ? candidate.affectedLayers : undefined,
+        riskDimensions: candidate.riskDimensions,
+        recommendedAction: typeof candidate.recommendedAction === "string" ? candidate.recommendedAction : undefined,
+        potentialConsequences: Array.isArray(candidate.potentialConsequences)
+          ? candidate.potentialConsequences.filter((c): c is string => typeof c === "string")
+          : undefined,
+      });
+    }
+  } catch {
+    // Corrupt or unreadable cache file: ignore safely so the baseline catalog still works.
+  }
+}
+
+function persistRegistryToDisk(env: NodeJS.ProcessEnv = process.env): void {
+  const filePath = analyzedTasksFilePath(env);
+  if (!filePath) return;
+  try {
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    const records = [...getRegistryMap().values()];
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(records, null, 2), "utf8");
+    renameSync(tmpPath, filePath);
+  } catch {
+    // Best-effort only; in-memory registry remains active for this process.
+  }
+}
+
+export function registerAnalyzedGovernanceTasks(
+  tasks: readonly StoredTaskDetail[],
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  ensureLoadedFromDisk(env);
+  const map = getRegistryMap();
+  for (const task of tasks) {
+    map.set(task.id, {
+      ...task,
+      recommendedMitigations: [...task.recommendedMitigations],
+      ...(task.affectedLayers ? { affectedLayers: [...task.affectedLayers] } : {}),
+      ...(task.potentialConsequences ? { potentialConsequences: [...task.potentialConsequences] } : {}),
+    });
+  }
+  // Bound memory growth in long-running dev servers.
+  while (map.size > MAX_REGISTERED_TASKS) {
+    const oldestKey = map.keys().next().value;
+    if (!oldestKey) break;
+    map.delete(oldestKey);
+  }
+  persistRegistryToDisk(env);
+}
+
+export function clearAnalyzedGovernanceTasks(resetDisk = false, env: NodeJS.ProcessEnv = process.env): void {
+  getRegistryMap().clear();
+  if (resetDisk) {
+    loadedFromDiskForPath = null;
+    persistRegistryToDisk(env);
+  }
+}
+
+export function findDemoTask(taskId: string): StoredTaskDetail | null {
   return DEMO_TASKS.find((task) => task.id === taskId) ?? null;
+}
+
+export function findAnalyzedGovernanceTask(
+  taskId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): StoredTaskDetail | null {
+  ensureLoadedFromDisk(env);
+  const found = getRegistryMap().get(taskId);
+  return found ? { ...found, recommendedMitigations: [...found.recommendedMitigations] } : null;
+}
+
+export function findStoredTaskDetail(
+  taskId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): StoredTaskDetail | null {
+  return findAnalyzedGovernanceTask(taskId, env) ?? findDemoTask(taskId);
 }

@@ -8,11 +8,11 @@ import type { GeneratedFile } from "../ai/codeGenerator";
 import { runCommand, type CommandRunner } from "./command";
 import type { SandboxInput, StaticChecker, StaticCheckResult, StaticFinding } from "./types";
 
-const requireFromWorkspace = createRequire(path.join(process.cwd(), "package.json"));
 let parserLanguages: Promise<{ typescript: Language; tsx: Language }> | undefined;
 
 async function loadLanguages() {
   parserLanguages ??= (async () => {
+    const requireFromWorkspace = createRequire(path.join(process.cwd(), "package.json"));
     await Parser.init({ locateFile: (file: string) => requireFromWorkspace.resolve(`web-tree-sitter/${file}`) });
     const [typescript, tsx] = await Promise.all([
       Language.load(requireFromWorkspace.resolve("tree-sitter-typescript/tree-sitter-typescript.wasm")),

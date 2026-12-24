@@ -44,15 +44,22 @@ export interface PrismaUserDelegate {
   findUnique(args: Record<string, unknown>): Promise<unknown>;
 }
 
+export interface PrismaProjectDelegate {
+  upsert?(args: Record<string, unknown>): Promise<unknown>;
+  findUnique?(args: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface PrismaTaskDelegate {
   findUnique(args: Record<string, unknown>): Promise<unknown>;
   update(args: Record<string, unknown>): Promise<unknown>;
+  upsert?(args: Record<string, unknown>): Promise<unknown>;
 }
 
 export interface PrismaLikeClient {
   approvalAuditLog: PrismaAuditDelegate;
   user: PrismaUserDelegate;
   taskComponent: PrismaTaskDelegate;
+  project?: PrismaProjectDelegate;
   $connect?(): Promise<void>;
   $disconnect?(): Promise<void>;
 }
