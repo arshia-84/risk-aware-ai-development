@@ -26,6 +26,11 @@ enum RiskLevel {
 enum TaskStatus {
   PENDING
   RUNNING
+  // Phase 5: align the persisted enum with the autonomy states the runtime
+  // already produces (lib/autonomy/taskExecution.ts) so a live database can
+  // store PEER_REVIEW / VERIFICATION_PENDING instead of collapsing them.
+  PEER_REVIEW
+  VERIFICATION_PENDING
   BLOCKED_APPROVAL
   APPROVED
   REJECTED

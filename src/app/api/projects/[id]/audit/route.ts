@@ -17,12 +17,25 @@ import { authorizeAuditExport } from "@lib/auth/rbac";
 import { auditReportToCsv, buildAuditReport } from "@lib/governance/auditReport";
 import { auditFormatSchema } from "@lib/governance/requestSchema";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
+import { jsonError } from "@lib/security/http";
+import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
+import { z } from "zod";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const projectIdParamSchema = z.string().trim().min(1).max(200);
+
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
-  const { id } = await context.params;
+  const rateLimit = await checkRateLimit(request, "audit");
+  if (!rateLimit.allowed) return rateLimitExceededResponse(rateLimit);
+
+  const { id: rawId } = await context.params;
+  const parsedId = projectIdParamSchema.safeParse(rawId);
+  if (!parsedId.success) {
+    return jsonError(400, "Invalid project id", "INVALID_INPUT");
+  }
+  const id = parsedId.data;
 
   const actor = resolveActor(request);
   if (!actor.ok) {

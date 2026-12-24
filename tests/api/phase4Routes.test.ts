@@ -251,7 +251,7 @@ describe("Phase 4 API routes integration (SSE analyze, execute gate, VCS, audit)
     const highComp = analyzed.components.find((c) => c.riskLevel === "HIGH")!;
 
     // VCS status reports clearly when GITHUB_TOKEN is missing
-    const statusRes = await vcsStatusGet();
+    const statusRes = await vcsStatusGet(new NextRequest("http://localhost/api/vcs/status"));
     expect(statusRes.status).toBe(200);
     const statusBody = (await statusRes.json()) as { githubConfigured: boolean; reason: string };
     expect(statusBody.githubConfigured).toBe(false);

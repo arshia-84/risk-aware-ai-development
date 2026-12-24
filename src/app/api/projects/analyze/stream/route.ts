@@ -9,5 +9,5 @@ import { handleAnalyzeRequest } from "@lib/risk/analyzeEndpoint";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
-  return handleAnalyzeRequest(req, { forceSse: true });
+  return handleAnalyzeRequest(req, { forceSse: true, rateLimitBucket: "analyze-stream" });
 }

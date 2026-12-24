@@ -1,0 +1,109 @@
+// GET /api/health — liveness/readiness probe (Phase 5).
+//
+// Always returns HTTP 200 when the process itself is serving (liveness), and
+// reports per-dependency status in the body so an orchestrator/monitor can
+// distinguish "process up" from "ready for production traffic":
+//
+//   status: "ok"        database-backed governance is live (Prisma mode)
+//           "degraded"  serving requests, but on a documented fallback
+//                       (local file/memory audit ledger, Redis error, …)
+//
+// No authentication is required and no secret values are ever included —
+// only booleans/modes. Point your platform health check here; alert on
+// `status: "degraded"` sustained > a few minutes, and on
+// `checks.redis: "error"`. See DEPLOYMENT.md (Monitoring).
+
+import { NextResponse } from "next/server";
+import { getGovernanceRuntime } from "@lib/governance/runtime";
+import { getRateLimitConfig } from "@lib/security/rateLimit";
+import { getVcsConfigStatus } from "@lib/vcs/github";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+type RedisHealth = "ok" | "error" | "not_configured";
+
+interface PingClient {
+  on(event: string, listener: () => void): unknown;
+  connect(): Promise<unknown>;
+  ping(): Promise<unknown>;
+  quit(): Promise<unknown>;
+  disconnect(): void;
+}
+
+async function pingRedis(redisUrl: string): Promise<RedisHealth> {
+  let client: PingClient | null = null;
+  try {
+    const { default: Redis } = await import("ioredis");
+    client = new Redis(redisUrl, {
+      lazyConnect: true,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 0,
+      retryStrategy: () => null,
+      connectTimeout: 400,
+      commandTimeout: 400,
+    }) as unknown as PingClient;
+    client.on("error", () => undefined);
+    const work = (async () => {
+      await client!.connect();
+      return client!.ping();
+    })();
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("redis ping timed out")), 600),
+    );
+    await Promise.race([work, timeout]);
+    return "ok";
+  } catch {
+    return "error";
+  } finally {
+    try {
+      await client?.quit().catch(() => undefined);
+      client?.disconnect();
+    } catch {
+      // best-effort cleanup only
+    }
+  }
+}
+
+export async function GET() {
+  const env = process.env;
+  const runtimeInfo = (await getGovernanceRuntime()).info();
+  const rateLimit = getRateLimitConfig(env);
+  const vcs = getVcsConfigStatus(env);
+
+  const redisUrl = env.REDIS_URL?.trim();
+  const redis: RedisHealth = redisUrl ? await pingRedis(redisUrl) : "not_configured";
+
+  const database: "ok" | "fallback" | "not_configured" =
+    runtimeInfo.mode === "prisma" ? "ok" : env.DATABASE_URL?.trim() ? "fallback" : "not_configured";
+
+  const degraded = database !== "ok" || redis === "error";
+
+  return NextResponse.json(
+    {
+      status: degraded ? "degraded" : "ok",
+      timestamp: new Date().toISOString(),
+      uptimeSeconds: Math.round(process.uptime()),
+      version: env.npm_package_version ?? "0.1.0",
+      environment: env.NODE_ENV ?? "development",
+      checks: {
+        database,
+        persistence: {
+          mode: runtimeInfo.mode,
+          ledgerKind: runtimeInfo.ledger.kind,
+          ledgerDurable: runtimeInfo.ledger.durable,
+          taskSource: runtimeInfo.taskSource,
+        },
+        redis,
+        rateLimit: {
+          enabled: rateLimit.enabled,
+          store: rateLimit.store,
+          trustProxyHeaders: rateLimit.trustProxyHeaders,
+        },
+        vcs: { githubConfigured: vcs.githubConfigured },
+        sandbox: { mode: (env.SANDBOX_MODE ?? "auto").trim() || "auto" },
+      },
+    },
+    { status: 200, headers: { "Cache-Control": "no-store" } },
+  );
+}

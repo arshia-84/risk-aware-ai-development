@@ -18,7 +18,12 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "worker:dev": "tsx src/workers/devWorker.ts",
-    "worker:enqueue": "tsx src/workers/enqueueExample.ts"
+    "worker:enqueue": "tsx src/workers/enqueueExample.ts",
+    "test:e2e": "playwright test --project=api",
+    "test:e2e:ui": "playwright test --project=ui",
+    "test:e2e:all": "playwright test",
+    "dev:local": "GOVERNANCE_AUDIT_STORE=file GOVERNANCE_ENQUEUE=false SANDBOX_MODE=offline SEMGREP_ENABLED=false next dev",
+    "verify": "npm run typecheck && npm run lint && npm test && npm run build"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -41,6 +46,7 @@
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.49.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",

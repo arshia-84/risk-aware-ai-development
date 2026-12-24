@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,13 +11,47 @@ import type { SandboxInput, StaticChecker, StaticCheckResult, StaticFinding } fr
 
 let parserLanguages: Promise<{ typescript: Language; tsx: Language }> | undefined;
 
+/**
+ * Resolves a package-internal file (WASM grammars) without depending on
+ * `createRequire` behaving at runtime.
+ *
+ * Phase 5 finding: webpack cannot statically parse
+ * `createRequire(path.join(process.cwd(), ...))` ("module.createRequire failed
+ * parsing argument") and substitutes a stub returning `undefined` in the
+ * bundled server chunk, which made every Next-served execution report a
+ * Tree-sitter ERROR. The filesystem-first resolution below works identically
+ * under Vitest (repo root), `next start` (repo root), and the standalone
+ * Docker layout (cwd = app root containing node_modules + traced WASM files,
+ * see `outputFileTracingIncludes` in next.config.ts).
+ */
+function resolvePackageFile(packageFile: string): string {
+  let dir = process.cwd();
+  for (let depth = 0; depth < 6; depth++) {
+    const candidate = path.join(dir, "node_modules", packageFile);
+    if (existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  try {
+    if (typeof createRequire === "function") {
+      const requireFromWorkspace = createRequire(path.join(process.cwd(), "package.json"));
+      if (requireFromWorkspace && typeof requireFromWorkspace.resolve === "function") {
+        return requireFromWorkspace.resolve(packageFile);
+      }
+    }
+  } catch {
+    // fall through to the conventional path; loaders will error honestly
+  }
+  return path.join(process.cwd(), "node_modules", packageFile);
+}
+
 async function loadLanguages() {
   parserLanguages ??= (async () => {
-    const requireFromWorkspace = createRequire(path.join(process.cwd(), "package.json"));
-    await Parser.init({ locateFile: (file: string) => requireFromWorkspace.resolve(`web-tree-sitter/${file}`) });
+    await Parser.init({ locateFile: (file: string) => resolvePackageFile(`web-tree-sitter/${file}`) });
     const [typescript, tsx] = await Promise.all([
-      Language.load(requireFromWorkspace.resolve("tree-sitter-typescript/tree-sitter-typescript.wasm")),
-      Language.load(requireFromWorkspace.resolve("tree-sitter-typescript/tree-sitter-tsx.wasm")),
+      Language.load(resolvePackageFile("tree-sitter-typescript/tree-sitter-typescript.wasm")),
+      Language.load(resolvePackageFile("tree-sitter-typescript/tree-sitter-tsx.wasm")),
     ]);
     return { typescript, tsx };
   })();

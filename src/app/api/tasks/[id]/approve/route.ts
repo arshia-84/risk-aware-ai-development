@@ -15,12 +15,25 @@ import { resolveActor } from "@lib/auth/actor";
 import { approveTask } from "@lib/governance/approvalService";
 import { approvalRequestBodySchema, formatIssues, parseJsonBody } from "@lib/governance/requestSchema";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
+import { internalErrorResponse, jsonError } from "@lib/security/http";
+import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
+import { z } from "zod";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const taskIdParamSchema = z.string().trim().min(1).max(200);
+
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
-  const { id } = await context.params;
+  const rateLimit = await checkRateLimit(request, "tasks");
+  if (!rateLimit.allowed) return rateLimitExceededResponse(rateLimit);
+
+  const { id: rawId } = await context.params;
+  const parsedId = taskIdParamSchema.safeParse(rawId);
+  if (!parsedId.success) {
+    return jsonError(400, "Invalid task id", "INVALID_INPUT");
+  }
+  const id = parsedId.data;
 
   const actor = resolveActor(request);
   if (!actor.ok) {
@@ -37,16 +50,22 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({ error: "Invalid request", issues: formatIssues(parsed.error) }, { status: 400 });
   }
 
-  const runtime = await getGovernanceRuntime();
-  const outcome = await approveTask(
-    {
-      taskId: id,
-      actor: actor.actor,
-      rationale: parsed.data.rationale,
-      selectedMitigations: parsed.data.selectedMitigations,
-    },
-    { tasks: runtime.tasks, ledger: runtime.ledger, sideEffects: runtime.sideEffects },
-  );
+  let runtime: Awaited<ReturnType<typeof getGovernanceRuntime>>;
+  let outcome: Awaited<ReturnType<typeof approveTask>>;
+  try {
+    runtime = await getGovernanceRuntime();
+    outcome = await approveTask(
+      {
+        taskId: id,
+        actor: actor.actor,
+        rationale: parsed.data.rationale,
+        selectedMitigations: parsed.data.selectedMitigations,
+      },
+      { tasks: runtime.tasks, ledger: runtime.ledger, sideEffects: runtime.sideEffects },
+    );
+  } catch (error) {
+    return internalErrorResponse(`POST /api/tasks/${id}/approve`, error);
+  }
 
   if (!outcome.ok) {
     return NextResponse.json(

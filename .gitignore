@@ -31,3 +31,8 @@ yarn-error.log*
 
 # Phase 3 local governance ledger fallback (created when PostgreSQL is unavailable)
 /.governance/
+
+# Playwright (Phase 5)
+/test-results/
+/playwright-report/
+/blob-report/

@@ -1,0 +1,128 @@
+// Phase 5 E2E (API project): negative paths over real HTTP.
+// Covers the required RBAC / gate / validation cases plus the Phase 5
+// hardening surface (401 anonymous, 404 unknown task, 400 invalid input,
+// 429 rate limited) against the production server from playwright.config.ts.
+import { expect, test, type APIRequestContext } from "@playwright/test";
+
+const PROMPT =
+  "Build a SaaS workspace app with JWT authentication, Stripe billing webhooks, and a public /health status endpoint.";
+
+const REVIEWER = { "x-actor-email": "reviewer@example.com", "x-actor-role": "security_reviewer" };
+const DEVELOPER = { "x-actor-email": "developer@example.com", "x-actor-role": "developer" };
+
+let ipCounter = 100;
+function clientIp(): Record<string, string> {
+  ipCounter += 1;
+  return { "x-forwarded-for": `198.51.100.${ipCounter}` };
+}
+
+async function analyzeHigh(request: APIRequestContext, projectId: string) {
+  const res = await request.post("/api/projects/analyze", {
+    data: { prompt: PROMPT, projectId },
+    headers: clientIp(),
+  });
+  expect(res.status()).toBe(200);
+  const body = (await res.json()) as {
+    projectId: string;
+    components: Array<{ id: string; riskLevel: string; recommendedMitigations?: string[] }>;
+  };
+  const high = body.components.find((c) => c.riskLevel === "HIGH")!;
+  return { projectId: body.projectId, high };
+}
+
+test("developer role cannot approve a HIGH task (403 FORBIDDEN)", async ({ request }) => {
+  const { high } = await analyzeHigh(request, "e2e-neg-dev");
+  const res = await request.post(`/api/tasks/${high.id}/approve`, {
+    data: {
+      rationale: "Developer attempting self-approval of a HIGH-risk task.",
+      selectedMitigations: [high.recommendedMitigations![0]],
+    },
+    headers: { ...DEVELOPER, ...clientIp() },
+  });
+  expect(res.status()).toBe(403);
+  expect(((await res.json()) as { code: string }).code).toBe("FORBIDDEN");
+});
+
+test("HIGH execute before approval returns 409 HUMAN_APPROVAL_REQUIRED", async ({ request }) => {
+  const { projectId, high } = await analyzeHigh(request, "e2e-neg-gate");
+  const res = await request.post(`/api/tasks/${high.id}/execute`, {
+    data: { projectId },
+    headers: clientIp(),
+  });
+  expect(res.status()).toBe(409);
+  const body = (await res.json()) as { ok: boolean; blocked: boolean; code: string };
+  expect(body.ok).toBe(false);
+  expect(body.blocked).toBe(true);
+  expect(body.code).toBe("HUMAN_APPROVAL_REQUIRED");
+});
+
+test("approve without any mitigation returns 400 MITIGATION_REQUIRED", async ({ request }) => {
+  const { high } = await analyzeHigh(request, "e2e-neg-mitigation");
+  const res = await request.post(`/api/tasks/${high.id}/approve`, {
+    data: { rationale: "Looks fine, shipping it without controls.", selectedMitigations: [] },
+    headers: { ...REVIEWER, ...clientIp() },
+  });
+  expect(res.status()).toBe(400);
+  expect(((await res.json()) as { code: string }).code).toBe("MITIGATION_REQUIRED");
+});
+
+test("anonymous approve returns 401; unknown task returns 404", async ({ request }) => {
+  const { high } = await analyzeHigh(request, "e2e-neg-anon");
+  const anon = await request.post(`/api/tasks/${high.id}/approve`, {
+    data: {
+      rationale: "No identity headers at all on this approval attempt.",
+      selectedMitigations: [high.recommendedMitigations![0]],
+    },
+    headers: clientIp(),
+  });
+  expect(anon.status()).toBe(401);
+
+  const missing = await request.post("/api/tasks/no-such-task-e2e/approve", {
+    data: {
+      rationale: "Approving a task that does not exist in any registry.",
+      selectedMitigations: ["Verify raw-body webhook HMAC signatures"],
+    },
+    headers: { ...REVIEWER, ...clientIp() },
+  });
+  expect(missing.status()).toBe(404);
+  expect(((await missing.json()) as { code: string }).code).toBe("TASK_NOT_FOUND");
+});
+
+test("invalid inputs return 400 (short prompt, bad execute body)", async ({ request }) => {
+  const short = await request.post("/api/projects/analyze", {
+    data: { prompt: "hi" },
+    headers: clientIp(),
+  });
+  expect(short.status()).toBe(400);
+
+  const badExecute = await request.post("/api/tasks/some-task/execute", {
+    data: { riskTier: "CRITICAL", riskScore: "high" },
+    headers: clientIp(),
+  });
+  expect(badExecute.status()).toBe(400);
+  const body = (await badExecute.json()) as { code: string; issues: string[] };
+  expect(body.code).toBe("INVALID_INPUT");
+  expect(body.issues.length).toBeGreaterThanOrEqual(2);
+});
+
+test("analyze is rate limited per client IP (429 RATE_LIMITED)", async ({ request }) => {
+  const headers = { "x-forwarded-for": "192.0.2.250" };
+  let seen429 = false;
+  // Default analyze limit is 30/min for this bucket; loop with headroom.
+  for (let i = 0; i < 40 && !seen429; i++) {
+    const res = await request.post("/api/projects/analyze", {
+      data: { prompt: PROMPT, projectId: "e2e-neg-ratelimit" },
+      headers,
+    });
+    if (res.status() === 429) {
+      seen429 = true;
+      const body = (await res.json()) as { code: string; retryAfterSeconds: number };
+      expect(body.code).toBe("RATE_LIMITED");
+      expect(body.retryAfterSeconds).toBeGreaterThan(0);
+      expect(res.headers()["retry-after"]).toBeTruthy();
+    } else {
+      expect(res.status()).toBe(200);
+    }
+  }
+  expect(seen429).toBe(true);
+});
