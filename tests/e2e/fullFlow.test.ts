@@ -18,8 +18,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { sessionHeaders, signedInAs, signedOut } from "../auth/testSession";
 import { POST as analyzePost } from "@/app/api/projects/analyze/route";
 import { POST as analyzeStreamPost } from "@/app/api/projects/analyze/stream/route";
 import { GET as auditGet } from "@/app/api/projects/[id]/audit/route";
@@ -34,10 +35,10 @@ import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/ru
 import { DemoTaskRepository } from "@lib/governance/tasks";
 import { resetRateLimitsForTests } from "@lib/security/rateLimit";
 
+vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
+
 const PROMPT =
   "Build a SaaS workspace app with JWT authentication, Stripe billing webhooks, a public /health status endpoint, and user profile CRUD pages.";
-const REVIEWER = { "x-actor-email": "reviewer@example.com", "x-actor-role": "security_reviewer" };
-const DEVELOPER = { "x-actor-email": "developer@example.com", "x-actor-role": "developer" };
 
 let auditDir: string;
 const savedEnv: Record<string, string | undefined> = {};
@@ -63,6 +64,7 @@ interface AnalyzeBody {
 }
 
 beforeEach(async () => {
+  signedInAs("security_reviewer");
   for (const k of ENV_KEYS) {
     savedEnv[k] = process.env[k];
     delete process.env[k];
@@ -141,7 +143,7 @@ describe("Phase 5 end-to-end flow (analyze -> tiers -> gate -> approve -> audit 
           rationale: "As the developer I reviewed the auth threat model carefully.",
           selectedMitigations: [high.recommendedMitigations![0]],
         },
-        DEVELOPER,
+        sessionHeaders("developer"),
       ),
       { params: Promise.resolve({ id: high.id }) },
     );
@@ -153,7 +155,7 @@ describe("Phase 5 end-to-end flow (analyze -> tiers -> gate -> approve -> audit 
       jsonRequest(
         "http://localhost/api/tasks/x/approve",
         { rationale: "Threat model reviewed with the security team.", selectedMitigations: [] },
-        REVIEWER,
+        sessionHeaders("security_reviewer"),
       ),
       { params: Promise.resolve({ id: high.id }) },
     );
@@ -168,7 +170,7 @@ describe("Phase 5 end-to-end flow (analyze -> tiers -> gate -> approve -> audit 
           rationale: "Reviewed JWT/signing-key threat model; controls acknowledged before build.",
           selectedMitigations: [high.recommendedMitigations![0]],
         },
-        REVIEWER,
+        sessionHeaders("security_reviewer"),
       ),
       { params: Promise.resolve({ id: high.id }) },
     );
@@ -184,7 +186,7 @@ describe("Phase 5 end-to-end flow (analyze -> tiers -> gate -> approve -> audit 
 
     // 5) Audit chain verified through the real audit route ---------------------
     const auditRes = await auditGet(
-      new NextRequest(`http://localhost/api/projects/${analyzed.projectId}/audit`, { headers: REVIEWER }),
+      new NextRequest(`http://localhost/api/projects/${analyzed.projectId}/audit`, { headers: sessionHeaders("security_reviewer") }),
       { params: Promise.resolve({ id: analyzed.projectId }) },
     );
     expect(auditRes.status).toBe(200);
@@ -266,6 +268,7 @@ describe("Phase 5 end-to-end flow (analyze -> tiers -> gate -> approve -> audit 
   it("anonymous approval is rejected (401) and unknown tasks are 404", async () => {
     const analyzed = await analyze("e2e-project-negatives");
     const high = analyzed.components.find((c) => c.riskLevel === "HIGH")!;
+    signedOut();
     const anonRes = await approvePost(
       jsonRequest("http://localhost/api/tasks/x/approve", {
         rationale: "Trying to approve without any identity at all.",
@@ -282,7 +285,7 @@ describe("Phase 5 end-to-end flow (analyze -> tiers -> gate -> approve -> audit 
           rationale: "Approving a task that does not exist in any registry.",
           selectedMitigations: ["Verify raw-body webhook HMAC signatures"],
         },
-        REVIEWER,
+        sessionHeaders("security_reviewer"),
       ),
       { params: Promise.resolve({ id: "no-such-task-e2e" }) },
     );

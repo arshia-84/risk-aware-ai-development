@@ -1,5 +1,5 @@
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApprovalDrawer } from "@/components/governance/ApprovalDrawer";
@@ -121,6 +121,7 @@ describe("ApprovalDrawer component", () => {
   });
 
   it("keeps Approve & Unlock disabled until at least one mitigation is checked, then calls POST /approve and refreshes audit chain", async () => {
+    vi.stubEnv("NEXT_PUBLIC_ALLOW_DEV_IMPERSONATION", "true");
     const user = userEvent.setup();
     const onDecisionRecorded = vi.fn();
     const onAuditUpdated = vi.fn();
@@ -130,6 +131,7 @@ describe("ApprovalDrawer component", () => {
       if (url.includes("/api/tasks/task-jwt-auth/approve")) {
         expect(init?.method).toBe("POST");
         const headers = new Headers(init?.headers);
+        // Dev-only identity headers are sent only when ALLOW_DEV_IMPERSONATION's UI flag is on.
         expect(headers.get("x-actor-role")).toBe("security_reviewer");
         expect(headers.get("x-actor-email")).toBe("reviewer@example.com");
         const parsedBody = JSON.parse(String(init?.body)) as {
@@ -234,7 +236,7 @@ describe("ApprovalDrawer component", () => {
       />,
     );
 
-    expect(screen.getByText(/Developer role will be denied server-side/i)).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(/Insufficient role/i);
 
     const select = screen.getByLabelText("Acting Reviewer Identity");
     await user.selectOptions(select, "security_reviewer");
@@ -244,7 +246,7 @@ describe("ApprovalDrawer component", () => {
     await user.click(rejectBtn);
 
     await waitFor(() => {
-      expect(screen.getByTestId("drawer-error-alert")).toHaveTextContent(/FORBIDDEN \(HTTP 403\)/i);
+      expect(screen.getByTestId("drawer-error-alert")).toHaveTextContent(/Insufficient role/i);
     });
   });
 
@@ -277,3 +279,58 @@ describe("ApprovalDrawer component", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ApprovalDrawer identity (Phase 6)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("shows the signed-in session identity read-only and hides the dev selector", () => {
+    render(
+      <ApprovalDrawer
+        open={true}
+        task={SAMPLE_HIGH_TASK}
+        onClose={vi.fn()}
+        actorRole="security_reviewer"
+        actorEmail="reviewer@example.com"
+        identityLocked={true}
+        showDevSelector={false}
+        auditReport={null}
+      />,
+    );
+    expect(screen.getByTestId("drawer-identity")).toHaveTextContent(/Signed in as reviewer@example.com/);
+    expect(screen.queryByLabelText("Acting Reviewer Identity")).not.toBeInTheDocument();
+  });
+
+  it("shows an insufficient-role message (not a raw 403) when a developer session tries to approve", async () => {
+    const user = userEvent.setup();
+    const mockFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ error: "Forbidden", code: "FORBIDDEN", message: "Requires security_reviewer or admin." }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    render(
+      <ApprovalDrawer
+        open={true}
+        task={SAMPLE_HIGH_TASK}
+        onClose={vi.fn()}
+        actorRole="developer"
+        actorEmail="developer@example.com"
+        identityLocked={true}
+        showDevSelector={false}
+        auditReport={null}
+        fetcher={mockFetch as unknown as typeof fetch}
+      />,
+    );
+    await user.click(screen.getAllByRole("checkbox")[0]);
+    const rationale = screen.getByPlaceholderText(/Explain why this HIGH-risk/i);
+    await user.clear(rationale);
+    await user.type(rationale, "Developer attempting self-approval of a HIGH-risk component.");
+    await user.click(screen.getByRole("button", { name: /Approve & Unlock/i }));
+    await waitFor(() => expect(screen.getAllByText(/Insufficient role/i).length).toBeGreaterThan(0));
+    expect(screen.queryByText(/HTTP 403/)).not.toBeInTheDocument();
+  });
+});
+

@@ -2,7 +2,7 @@
 //
 // Error contract used across the API:
 //   400 INVALID_INPUT / INVALID_JSON   malformed or Zod-invalid input
-//   401 MISSING_ACTOR / INVALID_ACTOR  no/invalid caller identity (lib/auth)
+//   401 UNAUTHENTICATED / INVALID_ACTOR no session / invalid caller identity (lib/auth)
 //   403 FORBIDDEN                       authenticated but not authorized (RBAC)
 //   404 TASK_NOT_FOUND                  referenced resource does not exist
 //   409 HUMAN_APPROVAL_REQUIRED / …     state conflict (approval gate, VCS policy)

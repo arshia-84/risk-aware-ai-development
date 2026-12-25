@@ -7,8 +7,9 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { sessionHeaders, signedInAs, signedOut } from "../auth/testSession";
 import { POST as analyzePost } from "@/app/api/projects/analyze/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { GET as auditGet } from "@/app/api/projects/[id]/audit/route";
@@ -20,6 +21,8 @@ import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/ru
 import { DemoTaskRepository } from "@lib/governance/tasks";
 import { resetRateLimitsForTests } from "@lib/security/rateLimit";
 import nextConfig from "../../next.config";
+
+vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
 
 const ENV_KEYS = [
   "RATE_LIMIT_ANALYZE_PER_MINUTE",
@@ -66,9 +69,10 @@ function jsonRequest(url: string, body: unknown, headers: Record<string, string>
   });
 }
 
-const REVIEWER = { "x-actor-email": "reviewer@example.com", "x-actor-role": "security_reviewer" };
+const REVIEWER = sessionHeaders("security_reviewer");
 
 beforeEach(async () => {
+  signedInAs("security_reviewer");
   for (const k of ENV_KEYS) {
     savedEnv[k] = process.env[k];
     delete process.env[k];

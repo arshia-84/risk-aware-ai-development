@@ -1,8 +1,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { sessionHeaders, signedInAs } from "../auth/testSession";
 import { POST as analyzePost } from "@/app/api/projects/analyze/route";
 import { POST as analyzeStreamPost } from "@/app/api/projects/analyze/stream/route";
 import { POST as executePost } from "@/app/api/tasks/[id]/execute/route";
@@ -16,6 +17,8 @@ import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
 import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
 import { DemoTaskRepository } from "@lib/governance/tasks";
 import { clearCachedTaskExecutions } from "@lib/autonomy/artifactCache";
+
+vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
 
 let auditDir: string;
 const originalEnv = {
@@ -34,6 +37,10 @@ function jsonRequest(url: string, body: unknown, headers: Record<string, string>
 }
 
 describe("Phase 4 API routes integration (SSE analyze, execute gate, VCS, audit)", () => {
+  beforeEach(() => {
+    signedInAs("security_reviewer", "sec.reviewer@acme.dev");
+  });
+
   beforeEach(async () => {
     auditDir = await mkdtemp(path.join(tmpdir(), "raad-p4-routes-"));
     process.env.GOVERNANCE_AUDIT_STORE = "memory";
@@ -182,8 +189,7 @@ describe("Phase 4 API routes integration (SSE analyze, execute gate, VCS, audit)
           selectedMitigations: [highFull.recommendedMitigations![0]],
         },
         {
-          "x-actor-email": "sec.reviewer@acme.dev",
-          "x-actor-role": "security_reviewer",
+          ...sessionHeaders("security_reviewer", "sec.reviewer@acme.dev"),
         },
       ),
       { params: Promise.resolve({ id: highComp!.id }) },
@@ -200,8 +206,7 @@ describe("Phase 4 API routes integration (SSE analyze, execute gate, VCS, audit)
     const auditRes = await auditGet(
       new NextRequest(`http://localhost/api/projects/${analyzed.projectId}/audit`, {
         headers: {
-          "x-actor-email": "sec.reviewer@acme.dev",
-          "x-actor-role": "security_reviewer",
+          ...sessionHeaders("security_reviewer", "sec.reviewer@acme.dev"),
         },
       }),
       { params: Promise.resolve({ id: analyzed.projectId }) },
@@ -303,7 +308,7 @@ describe("Phase 4 API routes integration (SSE analyze, execute gate, VCS, audit)
       jsonRequest(
         "http://localhost/api/tasks/reject",
         { rationale: "Webhook secret rotation design rejected until audited." },
-        { "x-actor-email": "sec.reviewer@acme.dev", "x-actor-role": "security_reviewer" },
+        sessionHeaders("security_reviewer", "sec.reviewer@acme.dev"),
       ),
       { params: Promise.resolve({ id: highComp.id }) },
     );

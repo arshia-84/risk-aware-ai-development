@@ -13,11 +13,10 @@
 // The web server is a production build (`next build && next start`) with a
 // deterministic, credential-free environment: in-memory audit ledger,
 // offline sandbox, no OpenAI/GitHub credentials, queue side effects off.
-// `GOVERNANCE_TRUST_ACTOR_HEADERS=true` is a TEST-ONLY opt-in mirroring the
-// local-dev shim (in real production it must stay unset until NextAuth
-// sessions land — see PHASE_5_NOTES.md). Rate limiting trusts
-// `x-forwarded-for` here so each test can use its own client-IP bucket;
-// that flag is test-server-only.
+// Phase 6: identity is a real Auth.js session (no header shim). The API and UI
+// specs sign in with the seeded accounts, so the database must be migrated and
+// seeded first (see PHASE_6_NOTES.md). Rate limiting trusts `x-forwarded-for`
+// here so each test can use its own client-IP bucket; that flag is test-server-only.
 import { defineConfig, devices } from "@playwright/test";
 
 const PORT = 3100;
@@ -46,7 +45,9 @@ export default defineConfig({
       PORT: String(PORT),
       NODE_ENV: "production",
       GOVERNANCE_AUDIT_STORE: "memory",
-      GOVERNANCE_TRUST_ACTOR_HEADERS: "true",
+      DATABASE_URL: process.env.DATABASE_URL ?? "postgresql://raad:raad@localhost:5432/raad?schema=public",
+      NEXTAUTH_URL: baseURL,
+      NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET ?? "e2e-only-secret-not-for-production-0123456789",
       GOVERNANCE_ENQUEUE: "false",
       SANDBOX_MODE: "offline",
       SEMGREP_ENABLED: "false",

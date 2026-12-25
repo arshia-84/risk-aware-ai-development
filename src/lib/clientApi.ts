@@ -21,12 +21,42 @@ export interface ActorCredentials {
   role: ActorRole;
 }
 
-export function actorHeaders(actor: ActorCredentials, extra: Record<string, string> = {}): HeadersInit {
+/**
+ * Phase 6: the sandbox role selector and the `x-actor-*` identity headers are
+ * DEV-ONLY. They are enabled only when the build sets
+ * `NEXT_PUBLIC_ALLOW_DEV_IMPERSONATION=true`, and the server honours them only
+ * with `ALLOW_DEV_IMPERSONATION=true` outside production. With a real session the
+ * browser sends its session cookie instead and no identity headers.
+ */
+export function isDevImpersonationUiEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_ALLOW_DEV_IMPERSONATION === "true";
+}
+
+export function actorHeaders(actor: ActorCredentials | undefined, extra: Record<string, string> = {}): HeadersInit {
+  if (!actor || !isDevImpersonationUiEnabled()) return { ...extra };
   return {
     "x-actor-email": actor.email,
     "x-actor-role": actor.role,
     ...extra,
   };
+}
+
+/**
+ * Plain-language message for a failed approve/reject call. A 403 is an
+ * insufficient-role decision, not a crash, so it is explained instead of shown raw.
+ */
+export function describeGateError(error: unknown, role?: ActorRole): string {
+  if (error instanceof ApiClientError) {
+    if (error.status === 403) {
+      const who = role ? `The "${role}" role` : "Your role";
+      return `Insufficient role: ${who} cannot approve or reject gated tasks. A security reviewer or admin must make this decision.`;
+    }
+    if (error.status === 401) {
+      return "You are not signed in. Sign in as a security reviewer or admin to make this decision.";
+    }
+    return `${error.code ? `${error.code} (HTTP ${error.status}): ` : `HTTP ${error.status}: `}${error.message}`;
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 export class ApiClientError extends Error {

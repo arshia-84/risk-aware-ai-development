@@ -14,6 +14,7 @@
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { resolveActor } from "@lib/auth/actor";
 import { executeTaskWithGovernance } from "@lib/autonomy/taskExecution";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
 import { formatZodIssues, internalErrorResponse, jsonError } from "@lib/security/http";
@@ -51,6 +52,13 @@ const executeBodySchema = z.object({
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const rateLimit = await checkRateLimit(request, "tasks");
   if (!rateLimit.allowed) return rateLimitExceededResponse(rateLimit);
+
+  // Phase 6: execution requires an authenticated session (any role may run the
+  // autonomy pipeline; approval of HIGH-risk tasks is still enforced by the ledger).
+  const actor = await resolveActor(request);
+  if (!actor.ok) {
+    return NextResponse.json({ error: actor.message, code: actor.code }, { status: actor.status });
+  }
 
   const { id } = await context.params;
   const parsedId = taskIdParamSchema.safeParse(id);

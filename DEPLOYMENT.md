@@ -59,15 +59,13 @@ ledger, in-memory registries/rate limits) as the record of truth.
 7. **Point the platform health check** at `GET /api/health`; alert on
    sustained `status: "degraded"` (see Monitoring).
 
-### ⛔ Production gate: authentication is not wired yet
+### ✅ Authentication (Phase 6)
 
-Governance endpoints currently resolve the caller from `x-actor-*` headers
-(the Phase 3 shim) and **fail closed with 501 in production** unless
-`GOVERNANCE_TRUST_ACTOR_HEADERS=true`. Shipping with that flag `true` means
-anyone who can reach the API can claim a reviewer role — acceptable only on
-a private demo network. Before a public launch, complete the NextAuth work
-itemised in `PHASE_5_NOTES.md` ("Closing the authN gap") and set the flag to
-`false`/unset. Everything else in this document assumes that step is done.
+Governance endpoints resolve the caller from the Auth.js session cookie. Production
+requires `NEXTAUTH_SECRET` (or `AUTH_SECRET`) and `NEXTAUTH_URL`; without the secret
+governance endpoints fail closed with 501. The `x-actor-*` header fallback is
+dev-only: it is ignored when `NODE_ENV=production`. See `PHASE_6_NOTES.md` for setup,
+migrations, and the dev seed accounts (whose passwords must not be used in production).
 
 ## Option B — Single host / Docker Compose (`full` profile)
 
@@ -91,7 +89,8 @@ Postgres+Redis for host-side `npm run dev` — unchanged from earlier phases.
 | `GITHUB_TOKEN` | Only for live PRs | Placeholder/unset → explicit `GITHUB_TOKEN_MISSING` (graceful). |
 | `GITHUB_REPO` | Optional | Default PR target `owner/repo`. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional | Unset/placeholder → deterministic offline risk decomposition + codegen. |
-| `GOVERNANCE_TRUST_ACTOR_HEADERS` | Must be **false/unset** in prod | `true` = demo header-trust shim (see gate above). |
+| `NEXTAUTH_SECRET`, `NEXTAUTH_URL` | **Required** in prod | Auth.js session signing and public origin (Phase 6). |
+| `ALLOW_DEV_IMPERSONATION` | Must be unset in prod | Dev-only header fallback; ignored when `NODE_ENV=production`. |
 | `GOVERNANCE_ENQUEUE` | Optional (`auto`) | Post-approval queue side effects: `auto`/`true`/`false`. |
 | `GOVERNANCE_AUDIT_STORE`, `GOVERNANCE_AUDIT_LEDGER_PATH` | Fallback only |_used only when Prisma is unreachable. |
 | `SANDBOX_MODE`, `SANDBOX_DOCKER_IMAGE`, `SANDBOX_NODE_MODULES`, `SEMGREP_ENABLED` | Optional | Sandbox verification behaviour; worker reports `SKIPPED` honestly. |

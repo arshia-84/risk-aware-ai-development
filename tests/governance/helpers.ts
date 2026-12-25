@@ -27,13 +27,6 @@ export function createTestRuntime(options: { sideEffects?: DecisionSideEffects; 
   };
 }
 
-export function actorHeaders(role: string, email?: string): Record<string, string> {
-  return {
-    "x-actor-email": email ?? `${role.replace(/_/g, ".")}@example.com`,
-    "x-actor-role": role,
-  };
-}
-
 export function jsonRequest(
   url: string,
   body: unknown,

@@ -1,34 +1,27 @@
-// Actor resolution for governance endpoints (sandbox authentication shim).
+// Actor resolution for governance endpoints (Phase 6).
 //
-// PHASE 5 STATUS — real authentication is still NOT wired (known gap, see
-// PHASE_5_NOTES.md "Closing the authN gap" for the exact remaining work):
-// `next-auth` is installed but there is no `[...nextauth]` route and no
-// session is ever read. To close the gap: (1) add the NextAuth route +
-// provider (NextAuth itself, or Clerk via its SDK), (2) map the session to
-// `{ email, role }` from the persisted `User.role`, (3) make this resolver
-// read the server session instead of headers, and (4) delete the header
-// trust path below. Until then this module resolves the acting user from
-// explicit request headers so the RBAC + audit pipeline can be exercised
-// end-to-end:
+// Identity comes from the Auth.js session cookie (`readSessionActor`). The
+// resolver order is:
 //
-//   x-actor-email: reviewer@example.com
-//   x-actor-role:  security_reviewer
-//   x-actor-id:    <optional stable id>
-//   x-actor-name:  <optional display name>
+//   1. a valid session           → actor.source = "session"          (all environments)
+//   2. no session, dev flag on   → actor.source = "dev-impersonation" (NOT production)
+//   3. anything else             → 401 UNAUTHENTICATED
 //
-// SECURITY NOTES (documented in PHASE_3_NOTES.md):
-//  - A header-provided role is a *claim*, not a credential. It is only trusted
-//    in non-production environments, or when `GOVERNANCE_TRUST_ACTOR_HEADERS`
-//    is explicitly "true" (local demos/tests).
-//  - In production without that opt-in the resolver fails closed with 501, so a
-//    deployment cannot silently ship header-based authentication.
-//  - When the Prisma store is available the persisted `User.role` is
-//    authoritative: a claimed role that disagrees with the database is ignored
-//    (see `lib/governance/tasks.ts`).
+// Dev impersonation (x-actor-email / x-actor-role headers) is a LOCAL-DEVELOPMENT
+// ONLY fallback. It is honoured only when BOTH `NODE_ENV !== "production"` and
+// `ALLOW_DEV_IMPERSONATION=true` are set (default: off). A header-supplied role is a
+// claim, not a credential: it is never consulted in production, and it is ignored
+// whenever a real session exists. The role is re-checked against PostgreSQL by the
+// governance task repository when a database is reachable.
+//
+// Production without NEXTAUTH_SECRET/AUTH_SECRET fails closed with 501
+// AUTH_NOT_CONFIGURED: sessions cannot be verified, so no request is trusted.
 
 import { createHash } from "node:crypto";
 import { normalizeRole, ROLES, type Role } from "./rbac";
+import { readSessionActor, type SessionActor } from "./session";
 
+/** Dev-impersonation headers (honoured only when `isDevImpersonationEnabled`). */
 export const ACTOR_HEADERS = {
   email: "x-actor-email",
   role: "x-actor-role",
@@ -41,14 +34,14 @@ export interface Actor {
   id: string;
   email: string;
   name?: string;
-  /** Claimed role. Always re-checked against the authoritative role before use. */
+  /** Role from the session (or claimed, in dev impersonation). Re-checked when a DB is reachable. */
   role: Role;
-  source: "actor-headers";
+  source: "session" | "dev-impersonation";
 }
 
 export type ActorErrorCode =
+  | "UNAUTHENTICATED"
   | "AUTH_NOT_CONFIGURED"
-  | "MISSING_ACTOR"
   | "INVALID_ACTOR"
   | "UNKNOWN_ROLE";
 
@@ -56,28 +49,84 @@ export type ActorResolution =
   | { ok: true; actor: Actor }
   | { ok: false; status: 401 | 501; code: ActorErrorCode; message: string };
 
+export type SessionReader = () => Promise<SessionActor | null>;
+
 const EMAIL_PATTERN = /^[^\s@]{1,120}@[^\s@]{1,120}$/;
 const ID_PATTERN = /^[A-Za-z0-9._:@-]{1,120}$/;
 
+/** True only outside production AND with `ALLOW_DEV_IMPERSONATION=true`. */
+export function isDevImpersonationEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV !== "production" && (env.ALLOW_DEV_IMPERSONATION ?? "").trim().toLowerCase() === "true";
+}
+
 function stableActorId(email: string): string {
   return `actor_${createHash("sha256").update(email.toLowerCase()).digest("hex").slice(0, 24)}`;
+}
+
+async function readSessionSafely(): Promise<SessionActor | null> {
+  try {
+    return await readSessionActor();
+  } catch {
+    // e.g. called outside a request scope, or the session cookie is unreadable.
+    return null;
+  }
 }
 
 /**
  * Resolves the acting user for a governance request.
  * Never throws: callers map `status` + `code` onto the HTTP response.
  */
-export function resolveActor(request: Request, env: NodeJS.ProcessEnv = process.env): ActorResolution {
-  if (env.NODE_ENV === "production" && env.GOVERNANCE_TRUST_ACTOR_HEADERS !== "true") {
+export async function resolveActor(
+  request: Request,
+  env: NodeJS.ProcessEnv = process.env,
+  readSession: SessionReader = readSessionSafely,
+): Promise<ActorResolution> {
+  if (env.NODE_ENV === "production" && !(env.NEXTAUTH_SECRET || env.AUTH_SECRET)) {
     return {
       ok: false,
       status: 501,
       code: "AUTH_NOT_CONFIGURED",
-      message:
-        "No authentication provider is configured. Governance endpoints fail closed in production until NextAuth sessions are wired.",
+      message: "Authentication is not configured (NEXTAUTH_SECRET is missing). Governance endpoints fail closed.",
     };
   }
 
+  let session: SessionActor | null = null;
+  try {
+    session = await readSession();
+  } catch {
+    // Unreadable session = no session (fail closed).
+    session = null;
+  }
+  if (session) {
+    return {
+      ok: true,
+      actor: {
+        id: session.id,
+        email: session.email,
+        ...(session.name ? { name: session.name } : {}),
+        role: session.role,
+        source: "session",
+      },
+    };
+  }
+
+  if (!isDevImpersonationEnabled(env)) {
+    return {
+      ok: false,
+      status: 401,
+      code: "UNAUTHENTICATED",
+      message: "Sign in is required to use this endpoint.",
+    };
+  }
+
+  return resolveDevImpersonation(request);
+}
+
+/**
+ * LOCAL-DEVELOPMENT ONLY. Reads `x-actor-*` headers as a claimed identity.
+ * Only reachable through `resolveActor` when `isDevImpersonationEnabled` is true.
+ */
+function resolveDevImpersonation(request: Request): ActorResolution {
   const headers = request.headers;
   const email = (headers.get(ACTOR_HEADERS.email) ?? "").trim().toLowerCase();
   const rawRole = headers.get(ACTOR_HEADERS.role);
@@ -88,8 +137,8 @@ export function resolveActor(request: Request, env: NodeJS.ProcessEnv = process.
     return {
       ok: false,
       status: 401,
-      code: "MISSING_ACTOR",
-      message: `Caller identity is required. Send ${ACTOR_HEADERS.email} and ${ACTOR_HEADERS.role} headers.`,
+      code: "UNAUTHENTICATED",
+      message: "Sign in is required to use this endpoint.",
     };
   }
 
@@ -121,7 +170,7 @@ export function resolveActor(request: Request, env: NodeJS.ProcessEnv = process.
       email,
       ...(name ? { name } : {}),
       role,
-      source: "actor-headers",
+      source: "dev-impersonation",
     },
   };
 }

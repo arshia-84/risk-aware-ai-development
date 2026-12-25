@@ -18,6 +18,9 @@ export default defineConfig({
         test: {
           name: "unit",
           environment: "node",
+          // next-auth (ESM) imports `next/server`, which Node's native ESM loader
+          // cannot resolve (next has no exports map). Inline it so Vite resolves it.
+          server: { deps: { inline: [/next-auth/, /@auth\/core/] } },
           include: [
             "tests/risk/**/*.test.ts",
             "tests/autonomy/**/*.test.ts",
@@ -26,6 +29,7 @@ export default defineConfig({
             "tests/api/**/*.test.ts",
             "tests/security/**/*.test.ts",
             "tests/e2e/**/*.test.ts",
+            "tests/auth/**/*.test.ts",
           ],
           globals: false,
         },

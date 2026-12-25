@@ -43,12 +43,19 @@ enum Decision {
   REJECTED
 }
 
+// Phase 6: account model for Auth.js (Credentials provider, JWT sessions).
+// `passwordHash` is a bcrypt hash and is nullable so rows created before Phase 6
+// (and future OAuth-only accounts) remain valid; the Credentials provider rejects
+// users without a hash. Signup always creates `role = developer`.
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String?
-  role      Role     @default(developer)
-  createdAt DateTime @default(now())
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  passwordHash  String?
+  emailVerified DateTime?
+  role          Role      @default(developer)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
 
   projects  Project[]          @relation("ProjectOwner")
   approvals ApprovalAuditLog[] @relation("Approver")
