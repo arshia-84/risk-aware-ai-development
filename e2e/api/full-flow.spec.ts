@@ -1,9 +1,11 @@
-// Phase 5 E2E (API project): the full 5-step flow over real HTTP against
-// the production server started by playwright.config.ts.
+// E2E (API project): the full flow over real HTTP against the test server
+// started by playwright.config.ts (NODE_ENV=test + ALLOW_MOCK_AI=true, so
+// decomposition/handoff use the deterministic test mock).
 //
-//   analyze -> risk tiers -> HIGH gate (409) -> developer denied (403) ->
+//   analyze -> risk tiers -> HIGH gate (handoff 409) -> developer denied (403) ->
 //   approve without mitigation (400) -> approve with mitigation + rationale ->
-//   audit chain verified -> execute -> VCS status (graceful missing token)
+//   audit chain verified -> HIGH handoff released with provenance hash ->
+//   removed routes (execute, VCS) 404
 //
 // Each test uses its own `x-forwarded-for` bucket (the test server enables
 // RATE_LIMIT_TRUST_PROXY_HEADERS) and its own projectId, so tests are
@@ -50,7 +52,7 @@ async function analyze(request: APIRequestContext, projectId: string): Promise<A
   return (await res.json()) as AnalyzeResponse;
 }
 
-test("full 5-step flow: analyze -> tiers -> HIGH gate -> approve -> audit verified -> execute -> VCS", async ({ request }) => {
+test("full flow: analyze -> tiers -> HIGH gate -> approve -> audit verified -> handoff released -> removed routes 404", async ({ request }) => {
   // 1) Analyze + 2) risk tiers
   const analyzed = await analyze(request, "e2e-api-full");
   const tiers = new Set(analyzed.components.map((c) => c.riskLevel));
@@ -62,13 +64,10 @@ test("full 5-step flow: analyze -> tiers -> HIGH gate -> approve -> audit verifi
   const mitigation = high.recommendedMitigations![0];
   expect(mitigation).toBeTruthy();
 
-  // 3) HIGH gate: execute before approval -> 409 HUMAN_APPROVAL_REQUIRED
-  const blocked = await request.post(`/api/tasks/${high.id}/execute`, {
-    data: { projectId: analyzed.projectId },
-    headers: clientIp(),
-  });
+  // 3) HIGH gate: handoff before approval -> 409 APPROVAL_REQUIRED
+  const blocked = await request.get(`/api/tasks/${high.id}/handoff`, { headers: clientIp() });
   expect(blocked.status()).toBe(409);
-  expect(((await blocked.json()) as { code: string }).code).toBe("HUMAN_APPROVAL_REQUIRED");
+  expect(((await blocked.json()) as { code: string }).code).toBe("APPROVAL_REQUIRED");
 
   // Negative: developer role cannot approve -> 403 FORBIDDEN
   const dev = await request.post(`/api/tasks/${high.id}/approve`, {
@@ -120,39 +119,23 @@ test("full 5-step flow: analyze -> tiers -> HIGH gate -> approve -> audit verifi
   expect(audit.chain.headHash).toBe(approved.entry.entryHash);
   expect(audit.entries.length).toBeGreaterThanOrEqual(1);
 
-  // 6) Execute the approved HIGH task (sandbox tests honestly SKIPPED offline)
-  const execRes = await request.post(`/api/tasks/${high.id}/execute`, {
+  // 6) Handoff for the approved HIGH task: released with audit provenance
+  const handoffRes = await request.get(`/api/tasks/${high.id}/handoff`, { headers: clientIp() });
+  expect(handoffRes.status()).toBe(200);
+  const handoff = (await handoffRes.json()) as { prompt: string; tier: string; ready: boolean };
+  expect(handoff.ready).toBe(true);
+  expect(handoff.tier).toBe("HIGH");
+  expect(handoff.prompt).toContain(approved.entry.entryHash);
+  expect(handoff.prompt).toContain("Paste this prompt into your coding agent");
+
+  // 7) Removed surfaces stay removed: execute + VCS routes are gone (404)
+  const execGone = await request.post(`/api/tasks/${high.id}/execute`, {
     data: { projectId: analyzed.projectId },
     headers: clientIp(),
   });
-  expect(execRes.status()).toBe(200);
-  const exec = (await execRes.json()) as {
-    ok: boolean;
-    approvalStatus: string;
-    approvalEntryHash?: string;
-    verification: { tests: { status: string } };
-  };
-  expect(exec.ok).toBe(true);
-  expect(exec.approvalStatus).toBe("APPROVED");
-  expect(exec.approvalEntryHash).toBe(approved.entry.entryHash);
-  expect(exec.verification.tests.status).toBe("SKIPPED");
-
-  // 7) VCS status: graceful GITHUB_TOKEN_MISSING, never silent
-  const vcsRes = await request.get("/api/vcs/status", { headers: clientIp() });
-  expect(vcsRes.status()).toBe(200);
-  const vcs = (await vcsRes.json()) as { githubConfigured: boolean; reason: string | null };
-  expect(vcs.githubConfigured).toBe(false);
-  expect(vcs.reason).toMatch(/GITHUB_TOKEN/);
-
-  const prRes = await request.post("/api/vcs/pull-request", {
-    data: { taskId: high.id, projectId: analyzed.projectId, owner: "acme", repo: "demo" },
-    headers: clientIp(),
-  });
-  expect(prRes.status()).toBe(200);
-  const pr = (await prRes.json()) as { ok: boolean; status: string; code?: string };
-  expect(pr.ok).toBe(false);
-  expect(pr.status).toBe("missing_token");
-  expect(pr.code).toBe("GITHUB_TOKEN_MISSING");
+  expect(execGone.status()).toBe(404);
+  const vcsGone = await request.get("/api/vcs/status", { headers: clientIp() });
+  expect(vcsGone.status()).toBe(404);
 });
 
 test("SSE analyze streams stage/result/done events", async ({ request }) => {
@@ -173,10 +156,12 @@ test("GET /api/health reports degraded-on-fallback without secrets", async ({ re
   expect(res.status()).toBe(200);
   const body = (await res.json()) as {
     status: string;
-    checks: { persistence: { mode: string }; vcs: { githubConfigured: boolean } };
+    checks: { persistence: { mode: string }; ai: { configured: boolean; mockEnabled: boolean } };
   };
   // Test server uses the in-memory ledger fallback by design.
   expect(body.status).toBe("degraded");
   expect(body.checks.persistence.mode).toBe("local-memory");
-  expect(body.checks.vcs.githubConfigured).toBe(false);
+  // No real key in the E2E environment; the test-only mock gate is on.
+  expect(body.checks.ai.configured).toBe(false);
+  expect(body.checks.ai.mockEnabled).toBe(true);
 });

@@ -12,6 +12,7 @@
 // change takes effect immediately there.
 
 import type { NextAuthConfig } from "next-auth";
+import { getPinnedAppUrl } from "../config/appUrl";
 import { ROLES, type Role } from "./rbac";
 
 export const SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
@@ -45,7 +46,12 @@ function isRole(value: unknown): value is Role {
  * origin therefore rejects requests whose Host header is not the configured one.
  */
 export function resolveTrustHost(env: NodeJS.ProcessEnv = process.env): boolean {
-  if ((env.NEXTAUTH_URL ?? "").trim() || (env.AUTH_URL ?? "").trim()) return true;
+  // A pinned public origin (NEXT_PUBLIC_APP_URL / NEXTAUTH_URL / AUTH_URL via
+  // lib/config/appUrl) means Auth.js may trust the configured host. Keep
+  // NEXTAUTH_URL set to the same value as NEXT_PUBLIC_APP_URL in production:
+  // Auth.js builds its callback/redirect URLs from NEXTAUTH_URL (AUTH_URL),
+  // while NEXT_PUBLIC_APP_URL is what the app itself uses (getAppUrl()).
+  if (getPinnedAppUrl(env)) return true;
   if ((env.AUTH_TRUST_HOST ?? "").trim().toLowerCase() === "true") return true;
   return env.NODE_ENV !== "production";
 }

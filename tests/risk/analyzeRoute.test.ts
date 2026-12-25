@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/projects/analyze/route";
 import { analyzeResponseSchema } from "@lib/risk/schema";
 
@@ -12,7 +12,7 @@ function makeRequest(body: unknown): Request {
 
 describe("POST /api/projects/analyze", () => {
   afterEach(() => {
-    process.env.OPENAI_API_KEY = "";
+    vi.unstubAllEnvs();
   });
 
   it("returns 200 with a validated response for a valid prompt", async () => {
@@ -23,7 +23,21 @@ describe("POST /api/projects/analyze", () => {
     expect(parsed.success).toBe(true);
     expect(json.riskTier).toBe("HIGH");
     expect(json.highRiskCount).toBeGreaterThanOrEqual(1);
-    expect(json.source === "llm" || json.source === "fallback").toBe(true);
+    // Test setup enables the deterministic mock; a real deployment returns "llm".
+    expect(json.source).toBe("mock");
+  });
+
+  it("fails loudly with 503 AI_NOT_CONFIGURED when no AI key is set and the test mock is off", async () => {
+    vi.stubEnv("ALLOW_MOCK_AI", "false");
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubEnv("AI_PROVIDER", "openai");
+
+    const res = await POST(makeRequest({ prompt: "Add Stripe payment processing with RBAC admin controls" }));
+    expect(res.status).toBe(503);
+    const json = await res.json();
+    expect(json.code).toBe("AI_NOT_CONFIGURED");
+    expect(json.error).toMatch(/not configured/i);
   });
 
   it("returns 400 for a prompt that is too short", async () => {

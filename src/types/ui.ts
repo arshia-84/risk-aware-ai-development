@@ -1,35 +1,18 @@
-// Shared client-side UI domain types for Phase 4 Frontend & VCS.
+// Shared client-side UI domain types.
+//
+// Finalization: the workspace UI is governance-only. There is no generated
+// code, diff, verification run, or pull-request state — a task's lifecycle is
+// PENDING -> (Human Approval Gate) -> APPROVED/REJECTED, and its deliverable
+// is the governance-signed handoff prompt.
 
-import type { GeneratedCode } from "@lib/ai/codeGenerator";
 import type { AuditEntry } from "@lib/audit/types";
 import type { Role } from "@lib/auth/rbac";
-import type { AutonomyState, PipelineEvent } from "@lib/autonomy/types";
 import type { PipelineStage, RiskDimensions, RiskLevel } from "@lib/risk/types";
-import type { CreatedPullRequest, PrPolicyDecision, VcsConfigStatus, VcsStatus } from "@lib/vcs/github";
 
 export type ActorRole = Role; // "developer" | "security_reviewer" | "admin"
 export type RiskFilter = "ALL" | RiskLevel;
 
-export type UiTaskStatus =
-  | "PENDING"
-  | "BLOCKED_APPROVAL"
-  | "APPROVED"
-  | "REJECTED"
-  | "RUNNING"
-  | "PEER_REVIEW"
-  | "VERIFICATION_PENDING"
-  | "COMPLETED"
-  | "FAILED";
-
-export interface TaskPrState {
-  status: VcsStatus | "idle";
-  message: string;
-  policy?: PrPolicyDecision;
-  pr: CreatedPullRequest | null;
-  warnings: string[];
-  githubConfigured: boolean;
-  updatedAt?: string;
-}
+export type UiTaskStatus = "PENDING" | "BLOCKED_APPROVAL" | "APPROVED" | "REJECTED";
 
 export interface DashboardTask {
   id: string;
@@ -44,21 +27,19 @@ export interface DashboardTask {
   policyOverride: string | null;
   whyRisky: string;
   whatCouldGoWrong: string;
+  /** LLM-authored description from decomposition. */
+  description: string;
+  /** LLM-authored acceptance criteria from decomposition. */
+  acceptanceCriteria: string[];
   blastRadius: string;
   blastRadiusScore: number;
   potentialConsequences: string[];
   recommendedAction: string;
   recommendedMitigations: string[];
   status: UiTaskStatus;
-  progress: number;
   approvedByHuman: boolean;
-  generatedCode: GeneratedCode | null;
-  diff: string | null;
-  verificationSummary: string[];
-  pipelineEvents: PipelineEvent[];
   approvalEntryId?: string;
   approvalEntryHash?: string;
-  prState: TaskPrState;
 }
 
 export interface AuditChainBreak {
@@ -129,4 +110,4 @@ export interface DecisionResponseClient {
   } | null;
 }
 
-export type { AutonomyState, CreatedPullRequest, PipelineStage, VcsConfigStatus };
+export type { PipelineStage };

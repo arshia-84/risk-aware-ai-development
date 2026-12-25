@@ -28,7 +28,7 @@ export interface AnalysisScannerProps {
   stages: PipelineStage[];
   transport: "sse" | "json-fallback" | null;
   progress: number;
-  source?: "llm" | "fallback" | null;
+  source?: "llm" | "mock" | null;
   requestId?: string | null;
 }
 

@@ -4,7 +4,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import RiskAwareDemo from "@/components/RiskAwareDemo";
 
-// Phase 6: the demo reads the Auth.js session. The component tests run without a
+// The demo reads the Auth.js session. The component tests run without a
 // session (dev identity path), so the hook is replaced with an anonymous session.
 vi.mock("next-auth/react", () => ({
   useSession: () => ({ data: null, status: "unauthenticated", update: vi.fn() }),
@@ -21,17 +21,16 @@ function makeJsonResponse(data: unknown, status = 200) {
 }
 
 describe("RiskAwareDemo wired frontend workspace", () => {
-  it("analyzes a prompt via real API, opens ApprovalDrawer for HIGH task, executes LOW task, and reports missing GITHUB_TOKEN gracefully", async () => {
+  it("analyzes a prompt via real API, opens ApprovalDrawer for the HIGH task, and shows the LOW task's handoff prompt (no code execution, no PR creation)", async () => {
     const user = userEvent.setup();
 
     const analyzePayload = {
       requestId: "req-ui-01",
       projectId: "demo-project",
       prompt: "Build an app with JWT authentication and a /health route.",
-      source: "fallback",
+      source: "mock",
       overallRiskScore: 78,
-      overallTier: "HIGH",
-      summary: "2 components decomposed: 1 HIGH, 1 LOW.",
+      riskTier: "HIGH",
       components: [
         {
           id: "comp-high-auth",
@@ -52,6 +51,8 @@ describe("RiskAwareDemo wired frontend workspace", () => {
           whatCouldGoWrong: "Token forgery or privilege escalation.",
           potentialConsequences: ["Account takeover"],
           recommendedAction: "Require Human Approval Gate.",
+          description: "Session token issuance and verification middleware.",
+          acceptanceCriteria: ["Forged tokens are rejected in tests."],
           blastRadius: "All authenticated routes.",
           blastRadiusScore: 85,
           recommendedMitigations: ["Rotate signing keys and use httpOnly cookies"],
@@ -76,26 +77,19 @@ describe("RiskAwareDemo wired frontend workspace", () => {
           whatCouldGoWrong: "Minimal impact.",
           potentialConsequences: [],
           recommendedAction: "Proceed autonomously.",
+          description: "Read-only liveness probe.",
+          acceptanceCriteria: ["GET /health returns 200."],
           blastRadius: "Isolated read-only route.",
           blastRadiusScore: 10,
           recommendedMitigations: [],
           policyOverride: null,
         },
       ],
-      auditHint: { persisted: true, mode: "local-file" },
     };
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/api/vcs/status")) {
-        return makeJsonResponse({
-          githubConfigured: false,
-          reason: "GITHUB_TOKEN is missing. Set GITHUB_TOKEN to create real pull requests.",
-          defaultRepo: null,
-          policies: { LOW: "ready", MEDIUM: "draft", HIGH: "gated" },
-        });
-      }
-      if (url.includes("/api/projects/analyze/stream") || url.includes("/api/projects/analyze")) {
+      if (url.includes("/api/projects/analyze")) {
         return makeJsonResponse(analyzePayload);
       }
       if (url.includes("/api/projects/demo-project/audit")) {
@@ -113,44 +107,13 @@ describe("RiskAwareDemo wired frontend workspace", () => {
           entries: [],
         });
       }
-      if (url.includes("/api/tasks/comp-low-health/execute")) {
+      if (url.includes("/api/tasks/comp-low-health/handoff")) {
         return makeJsonResponse({
-          ok: true,
-          blocked: false,
-          taskId: "comp-low-health",
-          projectId: "demo-project",
-          title: "Health Status Endpoint",
-          riskLevel: "LOW",
-          riskScore: 12,
-          approvalStatus: "NOT_REQUIRED",
-          action: "AUTO_BUILD",
-          state: "COMPLETED",
-          message: "Generated and verified.",
-          events: [],
-          generatedCode: {
-            files: [
-              {
-                path: "src/app/api/health/route.ts",
-                content: "export async function GET() { return Response.json({ ok: true }); }",
-                kind: "implementation",
-              },
-            ],
-            explanation: "Health endpoint",
-          },
-          diff: "--- /dev/null\n+++ b/src/app/api/health/route.ts\n+export async function GET() {}",
-          verification: { status: "PASS", staticCheck: "PASS", sandbox: "SKIPPED", findings: [] },
-        });
-      }
-      if (url.includes("/api/vcs/pull-request")) {
-        return makeJsonResponse({
-          ok: false,
-          status: "missing_token",
-          code: "GITHUB_TOKEN_MISSING",
-          message: "GITHUB_TOKEN is missing or set to a placeholder value.",
-          githubConfigured: false,
-          pr: null,
-          policy: { draft: false, blocked: false, readyToMerge: true, mode: "ready", labels: [] },
-          warnings: ["Set GITHUB_TOKEN in your environment."],
+          prompt:
+            "# Handoff prompt: Health Status Endpoint\n\n**Risk tier:** LOW\n\n## Goal\n\n> Add a health endpoint.\n\nPaste this prompt into your coding agent (Claude Code, Cursor, Copilot, Aider).",
+          format: "markdown",
+          tier: "LOW",
+          ready: true,
         });
       }
       return makeJsonResponse({ ok: false }, 404);
@@ -164,12 +127,7 @@ describe("RiskAwareDemo wired frontend workspace", () => {
       />,
     );
 
-    // Verify missing GITHUB_TOKEN banner is surfaced clearly on mount
-    await waitFor(() => {
-      expect(screen.getByTestId("vcs-token-banner")).toHaveTextContent(/GITHUB_TOKEN is missing/i);
-    });
-
-    // Trigger analysis via live API
+    // Trigger analysis via live API.
     await user.click(screen.getByRole("button", { name: /Analyze Project/i }));
 
     await waitFor(() => {
@@ -177,28 +135,26 @@ describe("RiskAwareDemo wired frontend workspace", () => {
       expect(screen.getAllByText("Health Status Endpoint").length).toBeGreaterThanOrEqual(1);
     });
 
-    // Open Human Approval Gate Drawer for the HIGH risk task
+    // No code-generation or PR surface exists in the governance-only workspace.
+    expect(screen.queryByRole("button", { name: /Generate Code/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /GitHub PR/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("legacy-code-preview")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("vcs-token-banner")).not.toBeInTheDocument();
+
+    // Open Human Approval Gate Drawer for the HIGH risk task (initial selection).
     const reviewGateBtn = screen.getByRole("button", { name: /Open Human Approval Drawer/i });
     await user.click(reviewGateBtn);
     expect(screen.getByTestId("approval-drawer")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Close approval drawer/i }));
 
-    // Select LOW risk task and execute -> renders CodeDiff viewer
+    // Select the LOW risk task: its governance-signed handoff prompt loads.
     await user.click(screen.getByRole("button", { name: /Health Status Endpoint.*LOW/i }));
-    const executeLowBtn = screen.getByRole("button", { name: /Generate Code & Run Checks/i });
-    await user.click(executeLowBtn);
 
     await waitFor(() => {
-      expect(screen.getByTestId("code-diff-viewer")).toBeInTheDocument();
-      expect(screen.getByTestId("code-diff-viewer")).toHaveTextContent("export async function GET()");
+      expect(screen.getByText(/Handoff prompt: Health Status Endpoint/)).toBeInTheDocument();
     });
-
-    // Request GitHub PR -> surfaces explicit GITHUB_TOKEN_MISSING notice
-    const prBtn = screen.getByRole("button", { name: /Request GitHub PR/i });
-    await user.click(prBtn);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("github-notice")).toHaveTextContent(/GITHUB_TOKEN is missing/i);
-    });
+    expect(screen.getByText(/Paste this prompt into your coding agent/)).toBeInTheDocument();
+    // LLM-authored description / acceptance criteria from decomposition are shown.
+    expect(screen.getAllByText(/Read-only liveness probe/).length).toBeGreaterThanOrEqual(1);
   });
 });

@@ -9,7 +9,7 @@ export const riskDimensionsSchema = z.object({
   externalApiBlastRadius: z.number().min(0).max(100),
 });
 
-/** Raw decomposed component (pre-scoring) — what the LLM/fallback produces. */
+/** Raw decomposed component (pre-scoring) — what the LLM produces. */
 export const decomposedComponentSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1).max(200),
@@ -19,6 +19,8 @@ export const decomposedComponentSchema = z.object({
   whyRisky: z.string().min(1).max(2000),
   whatCouldGoWrong: z.string().min(1).max(2000),
   recommendedAction: z.string().min(1).max(2000),
+  description: z.string().min(1).max(4000).optional(),
+  acceptanceCriteria: z.array(z.string().min(1).max(500)).max(12).optional(),
 });
 
 export const riskLevelSchema = z.enum(["LOW", "MEDIUM", "HIGH"]);
@@ -66,7 +68,7 @@ export const analyzeResponseSchema = z.object({
   prompt: z.string(),
   projectId: z.string().optional(),
   persisted: z.enum(["database", "local-registry", "none"]).optional(),
-  source: z.enum(["llm", "fallback"]),
+  source: z.enum(["llm", "mock"]),
   components: z.array(analyzedComponentSchema).min(1).max(12),
   overallRiskScore: z.number().min(0).max(100),
   riskTier: riskLevelSchema,

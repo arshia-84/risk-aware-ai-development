@@ -1,0 +1,132 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AiNotConfiguredError,
+  AiUpstreamError,
+  aiChatText,
+  getAiConfig,
+  getAiStatus,
+  isMockAiEnabled,
+} from "@lib/ai/provider";
+
+const baseEnv = (overrides: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
+  NODE_ENV: "production",
+  ...overrides,
+});
+
+describe("getAiConfig", () => {
+  it("defaults to OpenAI with gpt-4o-mini", () => {
+    const config = getAiConfig(baseEnv({ OPENAI_API_KEY: "sk-real" }));
+    expect(config.provider).toBe("openai");
+    expect(config.model).toBe("gpt-4o-mini");
+    expect(config.configured).toBe(true);
+  });
+
+  it("honours OPENAI_MODEL", () => {
+    expect(getAiConfig(baseEnv({ OPENAI_API_KEY: "sk-real", OPENAI_MODEL: "gpt-5-mini" })).model).toBe("gpt-5-mini");
+  });
+
+  it("treats missing/placeholder keys as unconfigured", () => {
+    expect(getAiConfig(baseEnv({})).configured).toBe(false);
+    expect(getAiConfig(baseEnv({ OPENAI_API_KEY: "" })).configured).toBe(false);
+    expect(getAiConfig(baseEnv({ OPENAI_API_KEY: "sk-placeholder-replace-me" })).configured).toBe(false);
+  });
+
+  it("selects Anthropic via AI_PROVIDER=anthropic", () => {
+    const config = getAiConfig(
+      baseEnv({ AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant-real", ANTHROPIC_MODEL: "claude-sonnet-4-5" }),
+    );
+    expect(config.provider).toBe("anthropic");
+    expect(config.model).toBe("claude-sonnet-4-5");
+    expect(config.configured).toBe(true);
+    // An OpenAI key alone does not configure the Anthropic provider.
+    expect(getAiConfig(baseEnv({ AI_PROVIDER: "anthropic", OPENAI_API_KEY: "sk-real" })).configured).toBe(false);
+  });
+});
+
+describe("isMockAiEnabled — test-only gate", () => {
+  it("requires BOTH ALLOW_MOCK_AI=true AND NODE_ENV=test", () => {
+    expect(isMockAiEnabled(baseEnv({ ALLOW_MOCK_AI: "true", NODE_ENV: "test" }))).toBe(true);
+    expect(isMockAiEnabled(baseEnv({ ALLOW_MOCK_AI: "true", NODE_ENV: "production" }))).toBe(false);
+    expect(isMockAiEnabled(baseEnv({ ALLOW_MOCK_AI: "true", NODE_ENV: "development" }))).toBe(false);
+    expect(isMockAiEnabled(baseEnv({ NODE_ENV: "test" }))).toBe(false);
+    expect(isMockAiEnabled(baseEnv({ ALLOW_MOCK_AI: "false", NODE_ENV: "test" }))).toBe(false);
+  });
+});
+
+describe("aiChatText", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("throws AiNotConfiguredError (503) without a key", async () => {
+    await expect(
+      aiChatText({ system: "s", user: "u", env: baseEnv({}) }),
+    ).rejects.toBeInstanceOf(AiNotConfiguredError);
+    await aiChatText({ system: "s", user: "u", env: baseEnv({}) }).catch((error: unknown) => {
+      expect((error as AiNotConfiguredError).code).toBe("AI_NOT_CONFIGURED");
+      expect((error as AiNotConfiguredError).status).toBe(503);
+    });
+  });
+
+  it("calls OpenAI chat completions and returns the content", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ choices: [{ message: { content: "{\"ok\":true}" } }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const text = await aiChatText({
+      system: "sys",
+      user: "hello",
+      jsonMode: true,
+      env: baseEnv({ OPENAI_API_KEY: "sk-test" }),
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    expect(text).toBe("{\"ok\":true}");
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).model).toBe("gpt-4o-mini");
+  });
+
+  it("calls Anthropic messages and strips JSON fences", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ content: [{ type: "text", text: "```json\n{\"ok\":1}\n```" }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const text = await aiChatText({
+      system: "sys",
+      user: "hello",
+      jsonMode: true,
+      env: baseEnv({ AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant-test" }),
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    expect(text).toBe("{\"ok\":1}");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("api.anthropic.com");
+    const headers = init.headers as Record<string, string>;
+    expect(headers["x-api-key"]).toBe("sk-ant-test");
+  });
+
+  it("maps provider HTTP failures to AiUpstreamError (502)", async () => {
+    const fetchMock = vi.fn(async () => new Response("nope", { status: 500 }));
+    await expect(
+      aiChatText({
+        system: "s",
+        user: "u",
+        env: baseEnv({ OPENAI_API_KEY: "sk-test" }),
+        fetchFn: fetchMock as unknown as typeof fetch,
+      }),
+    ).rejects.toBeInstanceOf(AiUpstreamError);
+  });
+});
+
+describe("getAiStatus (health)", () => {
+  it("reports provider/model without leaking the key", () => {
+    const status = getAiStatus(baseEnv({ OPENAI_API_KEY: "sk-super-secret", OPENAI_MODEL: "gpt-4o-mini" }));
+    expect(status.configured).toBe(true);
+    expect(status.provider).toBe("openai");
+    expect(status.model).toBe("gpt-4o-mini");
+    expect(JSON.stringify(status)).not.toContain("sk-super-secret");
+  });
+});

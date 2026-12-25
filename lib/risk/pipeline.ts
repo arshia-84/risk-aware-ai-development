@@ -1,6 +1,10 @@
 // Analysis pipeline — orchestrates decompose → score → policy → aggregate.
-// Deterministic by default (fallback path). `onStage` is used by the SSE
-// endpoint to stream progress events.
+// Decomposition is LLM-generated (lib/risk/llm.ts; the deterministic mock
+// exists only in tests). Scoring and policy overrides are ALWAYS computed
+// deterministically here, after the LLM returns: payment/auth/RBAC-shaped
+// components are pinned HIGH by `applyPolicyOverrides` regardless of the
+// dimensions the model produced. `onStage` is used by the SSE endpoint to
+// stream progress events.
 
 import type { AnalyzedComponent, AnalysisResult, PipelineStage } from "./types";
 import { computeComponentScore, overallTier, computeOverallRiskScore } from "./scoring";
@@ -11,9 +15,9 @@ export type StageCallback = (stage: PipelineStage) => void;
 
 export async function runAnalysis(
   prompt: string,
-  options: { forceFallback?: boolean; onStage?: StageCallback } = {},
+  options: { onStage?: StageCallback } = {},
 ): Promise<AnalysisResult> {
-  const { forceFallback, onStage } = options;
+  const { onStage } = options;
   const stages: PipelineStage[] = [];
 
   const emit = (name: PipelineStage["name"], status: PipelineStage["status"], message: string) => {
@@ -35,7 +39,7 @@ export async function runAnalysis(
 
   // Stage 2 — decompose.
   emit("decompose", "started", "Decomposing into atomic components");
-  const { components: raw, source } = await decomposePrompt(trimmed, { forceFallback });
+  const { components: raw, source } = await decomposePrompt(trimmed);
   emit("decompose", "completed", `Decomposed into ${raw.length} component(s) via ${source}`);
 
   // Stage 3 — score + Stage 4 — policy (both are per-component).

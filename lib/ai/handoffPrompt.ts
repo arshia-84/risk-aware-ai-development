@@ -1,5 +1,10 @@
 // Handoff Prompt builder (governance-signed prompt for any coding agent).
 //
+// DETERMINISTIC TEMPLATE FALLBACK — used only by the test-only mock path
+// (`generateHandoffPrompt` in lib/ai/llmHandoff.ts when ALLOW_MOCK_AI=true
+// AND NODE_ENV=test) and by unit tests. In dev/production the prompt text is
+// LLM-generated; the approval gate in this module is the shared invariant.
+//
 // Pure function: no I/O, no clock reads (callers pass `generatedAt`). Works for
 // every risk tier:
 //   * LOW / MEDIUM  — available as soon as analysis has produced the task.
@@ -28,6 +33,10 @@ export interface HandoffTask {
   whyRisky?: string;
   whatCouldGoWrong?: string;
   recommendedAction?: string;
+  /** LLM-authored component description (from decomposition). */
+  description?: string;
+  /** LLM-authored acceptance criteria (from decomposition). */
+  acceptanceCriteria?: string[];
   blastRadius?: string;
   potentialConsequences?: string[];
   /** Five-dimension scores (0–100). Absent for tasks loaded from the database. */
@@ -128,6 +137,9 @@ function bullets(items: readonly string[], empty: string): string {
 
 /** Acceptance criteria are derived from the task's own controls and tier. */
 export function buildAcceptanceCriteria(task: HandoffTask, approval?: HandoffApproval | null): string[] {
+  // LLM-authored criteria from decomposition win when present.
+  const authored = (task.acceptanceCriteria ?? []).map((c) => c.trim()).filter(Boolean);
+  if (authored.length > 0) return authored;
   const criteria: string[] = [
     "The goal above works end to end and is covered by automated tests.",
     ...task.recommendedMitigations.map(
@@ -216,7 +228,11 @@ export function buildHandoffPrompt(task: HandoffTask, context: HandoffContext = 
     "",
     "## Description",
     "",
-    task.recommendedAction ? task.recommendedAction : "No additional description was recorded for this task.",
+    task.description?.trim()
+      ? task.description.trim()
+      : task.recommendedAction
+        ? task.recommendedAction
+        : "No additional description was recorded for this task.",
     "",
     "## Risk assessment",
     "",

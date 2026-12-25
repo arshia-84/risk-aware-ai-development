@@ -51,17 +51,14 @@ test("developer role cannot approve a HIGH task (403 FORBIDDEN)", async ({ reque
   expect(((await res.json()) as { code: string }).code).toBe("FORBIDDEN");
 });
 
-test("HIGH execute before approval returns 409 HUMAN_APPROVAL_REQUIRED", async ({ request }) => {
-  const { projectId, high } = await analyzeHigh(request, "e2e-neg-gate");
-  const res = await request.post(`/api/tasks/${high.id}/execute`, {
-    data: { projectId },
-    headers: clientIp(),
-  });
+test("HIGH handoff before approval returns 409 APPROVAL_REQUIRED", async ({ request }) => {
+  const { high } = await analyzeHigh(request, "e2e-neg-gate");
+  const res = await request.get(`/api/tasks/${high.id}/handoff`, { headers: clientIp() });
   expect(res.status()).toBe(409);
-  const body = (await res.json()) as { ok: boolean; blocked: boolean; code: string };
-  expect(body.ok).toBe(false);
-  expect(body.blocked).toBe(true);
-  expect(body.code).toBe("HUMAN_APPROVAL_REQUIRED");
+  const body = (await res.json()) as { code: string; tier: string; ready: boolean };
+  expect(body.code).toBe("APPROVAL_REQUIRED");
+  expect(body.tier).toBe("HIGH");
+  expect(body.ready).toBe(false);
 });
 
 test("approve without any mitigation returns 400 MITIGATION_REQUIRED", async ({ request }) => {
@@ -96,20 +93,20 @@ test("anonymous approve returns 401; unknown task returns 404", async ({ request
   expect(((await missing.json()) as { code: string }).code).toBe("TASK_NOT_FOUND");
 });
 
-test("invalid inputs return 400 (short prompt, bad execute body)", async ({ request }) => {
+test("invalid inputs return 400 (short prompt, bad approve body)", async ({ request }) => {
   const short = await request.post("/api/projects/analyze", {
     data: { prompt: "hi" },
     headers: clientIp(),
   });
   expect(short.status()).toBe(400);
 
-  const badExecute = await request.post("/api/tasks/some-task/execute", {
-    data: { riskTier: "CRITICAL", riskScore: "high" },
-    headers: clientIp(),
+  const badApprove = await request.post("/api/tasks/some-task/approve", {
+    data: { rationale: 42, selectedMitigations: "nope" },
+    headers: { ...REVIEWER, ...clientIp() },
   });
-  expect(badExecute.status()).toBe(400);
-  const body = (await badExecute.json()) as { code: string; issues: string[] };
-  expect(body.code).toBe("INVALID_INPUT");
+  expect(badApprove.status()).toBe(400);
+  const body = (await badApprove.json()) as { error: string; issues: string[] };
+  expect(body.error).toBe("Invalid request");
   expect(body.issues.length).toBeGreaterThanOrEqual(2);
 });
 

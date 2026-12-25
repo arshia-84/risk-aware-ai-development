@@ -1,19 +1,13 @@
-// Real browser API client for Risk-Aware AI Development (Phase 4).
+// Real browser API client for Risk-Aware AI Development.
 //
-// Replaces all hardcoded UI mocks with typed calls to:
+// Typed calls to:
 //   - POST /api/projects/analyze  (SSE streaming + JSON fallback)
-//   - POST /api/tasks/[id]/execute
 //   - POST /api/tasks/[id]/approve
 //   - POST /api/tasks/[id]/reject
+//   - GET  /api/tasks/[id]/handoff
 //   - GET  /api/projects/[id]/audit
-//   - GET  /api/vcs/status
-//   - POST /api/vcs/pull-request
 
-import type { GeneratedCode } from "@lib/ai/codeGenerator";
-import type { AutonomyState, PipelineEvent } from "@lib/autonomy/types";
 import type { AnalysisResult, PipelineStage } from "@lib/risk/types";
-import type { RiskLevel } from "@lib/risk/types";
-import type { VcsConfigStatus, VcsResult } from "@lib/vcs/github";
 import type { ActorRole, AuditReportClient, DecisionResponseClient } from "@/types/ui";
 
 export interface ActorCredentials {
@@ -53,6 +47,9 @@ export function describeGateError(error: unknown, role?: ActorRole): string {
     }
     if (error.status === 401) {
       return "You are not signed in. Sign in as a security reviewer or admin to make this decision.";
+    }
+    if (error.code === "AI_NOT_CONFIGURED") {
+      return "AI is not configured on the server. Set OPENAI_API_KEY (or AI_PROVIDER=anthropic with ANTHROPIC_API_KEY) and restart the server.";
     }
     return `${error.code ? `${error.code} (HTTP ${error.status}): ` : `HTTP ${error.status}: `}${error.message}`;
   }
@@ -159,12 +156,12 @@ export async function analyzeProjectStream(
       body: JSON.stringify(payload),
       signal: options.signal,
     });
-    const json = (await readJsonSafe(fallbackRes)) as (AnalysisResult & { error?: string; issues?: string[] }) | null;
+    const json = (await readJsonSafe(fallbackRes)) as (AnalysisResult & { error?: string; code?: string; issues?: string[] }) | null;
     if (!fallbackRes.ok || !json || !Array.isArray(json.components)) {
       throw new ApiClientError(
         json?.issues?.join("; ") ?? json?.error ?? `Analysis failed (HTTP ${fallbackRes.status})`,
         fallbackRes.status,
-        undefined,
+        json?.code,
         json as Record<string, unknown> | null,
       );
     }
@@ -186,7 +183,7 @@ async function consumeSseAnalysisStream(
   const decoder = new TextDecoder();
   let buffer = "";
   let finalResult: AnalysisResult | null = null;
-  let streamError: string | null = null;
+  const streamErrors: Array<{ message: string; code?: string; status?: number }> = [];
 
   const processFrame = (rawFrame: string) => {
     const lines = rawFrame.split(/\r?\n/);
@@ -213,8 +210,12 @@ async function consumeSseAnalysisStream(
     } else if (eventName === "result" && parsed && typeof parsed === "object") {
       finalResult = parsed as AnalysisResult;
     } else if (eventName === "error" && parsed && typeof parsed === "object") {
-      const errObj = parsed as { message?: string };
-      streamError = errObj.message ?? "Analysis stream reported an error";
+      const errObj = parsed as { message?: string; code?: string };
+      streamErrors.push({
+        message: errObj.message ?? "Analysis stream reported an error",
+        code: errObj.code,
+        status: errObj.code === "AI_NOT_CONFIGURED" ? 503 : errObj.code === "AI_UPSTREAM_FAILED" ? 502 : undefined,
+      });
     }
   };
 
@@ -234,72 +235,12 @@ async function consumeSseAnalysisStream(
     reader.releaseLock();
   }
 
-  if (streamError) throw new Error(streamError);
+  const streamError = streamErrors[0];
+  if (streamError) {
+    throw new ApiClientError(streamError.message, streamError.status ?? 500, streamError.code);
+  }
   if (!finalResult) throw new Error("Analysis SSE stream closed without a result event");
   return finalResult;
-}
-
-export interface ExecuteTaskClientResult {
-  ok: boolean;
-  blocked: boolean;
-  code?: string;
-  taskId: string;
-  projectId: string;
-  title: string;
-  riskLevel: RiskLevel;
-  riskScore: number;
-  approvalStatus: "APPROVED" | "REJECTED" | "PENDING" | "NOT_REQUIRED";
-  action: string;
-  state: AutonomyState;
-  message: string;
-  events: PipelineEvent[];
-  generatedCode?: GeneratedCode;
-  diff?: string;
-  verification?: {
-    status: "PASS" | "FAIL" | "SKIPPED" | "ERROR";
-    staticCheck: { status: string; mode: string; findings?: Array<{ rule: string; message: string }>; reason?: string };
-    tests: { status: string; mode: string; reason?: string; stdout?: string; stderr?: string; exitCode?: number | null };
-    reasons?: string[];
-  };
-  approvalEntryId?: string;
-  approvalEntryHash?: string;
-}
-
-export async function executeTaskApi(
-  taskId: string,
-  input: {
-    projectId?: string;
-    title?: string;
-    prompt?: string;
-    riskTier?: RiskLevel;
-    riskScore?: number;
-    whyRisky?: string;
-    whatCouldGoWrong?: string;
-    recommendedAction?: string;
-    recommendedMitigations?: string[];
-    selectedMitigations?: string[];
-  },
-  options: { fetcher?: typeof fetch } = {},
-): Promise<ExecuteTaskClientResult> {
-  const fetcher = options.fetcher ?? globalThis.fetch;
-  const response = await fetcher(`/api/tasks/${encodeURIComponent(taskId)}/execute`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-
-  const payload = (await readJsonSafe(response)) as (ExecuteTaskClientResult & { error?: string }) | null;
-  if (!payload) {
-    throw new ApiClientError(`Execution failed (HTTP ${response.status})`, response.status);
-  }
-  // 409 blocked HIGH / rejected returns structured TaskExecutionResponse payload directly.
-  if (response.status === 409 && typeof payload.state === "string") {
-    return payload;
-  }
-  if (!response.ok) {
-    throw new ApiClientError(payload.error ?? payload.message ?? `Execution failed (HTTP ${response.status})`, response.status, payload.code);
-  }
-  return payload;
 }
 
 export async function submitGateDecisionApi(
@@ -375,50 +316,6 @@ export async function fetchProjectAuditCsvApi(
     throw new ApiClientError(msg, response.status);
   }
   return text;
-}
-
-export async function fetchVcsStatusApi(options: { fetcher?: typeof fetch } = {}): Promise<VcsConfigStatus> {
-  const fetcher = options.fetcher ?? globalThis.fetch;
-  const response = await fetcher("/api/vcs/status", { method: "GET", cache: "no-store" });
-  const payload = (await readJsonSafe(response)) as VcsConfigStatus | null;
-  if (!response.ok || !payload) {
-    throw new ApiClientError(`Failed to read VCS status (HTTP ${response.status})`, response.status);
-  }
-  return payload;
-}
-
-export async function requestTaskPullRequestApi(
-  input: {
-    taskId: string;
-    projectId?: string;
-    title?: string;
-    prompt?: string;
-    riskTier?: RiskLevel;
-    riskScore?: number;
-    whyRisky?: string;
-    whatCouldGoWrong?: string;
-    recommendedAction?: string;
-    blastRadius?: string;
-    recommendedMitigations?: string[];
-    selectedMitigations?: string[];
-    verificationStatus?: "PASS" | "FAIL" | "SKIPPED" | "ERROR";
-    repo?: string;
-    baseBranch?: string;
-    openBlockedDraftPr?: boolean;
-  },
-  options: { fetcher?: typeof fetch } = {},
-): Promise<VcsResult> {
-  const fetcher = options.fetcher ?? globalThis.fetch;
-  const response = await fetcher("/api/vcs/pull-request", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const payload = (await readJsonSafe(response)) as (VcsResult & { message?: string }) | null;
-  if (!payload || typeof payload.status !== "string") {
-    throw new ApiClientError(`VCS request failed (HTTP ${response.status})`, response.status);
-  }
-  return payload;
 }
 
 export interface HandoffPromptResponse {

@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { resolveActor } from "../auth/actor";
 import { checkRateLimit, rateLimitExceededResponse, type RateLimitBucket } from "../security/rateLimit";
 import { getGovernanceRuntime } from "../governance/runtime";
+import { AiNotConfiguredError, AiUpstreamError } from "../ai/provider";
 import { PersistenceError, persistAnalyzedProject, type PersistAnalysisInput } from "../governance/persistAnalysis";
 import type { ProjectOwnerRef } from "../governance/projects";
 import { enrichAnalysisComponents } from "./enrichment";
@@ -130,7 +131,9 @@ export async function handleAnalyzeRequest(
         } catch (err) {
           send("error", {
             message: err instanceof Error ? err.message : String(err),
-            ...(err instanceof PersistenceError ? { code: err.code } : {}),
+            ...(err instanceof PersistenceError || err instanceof AiNotConfiguredError || err instanceof AiUpstreamError
+              ? { code: err.code }
+              : {}),
           });
         } finally {
           controller.close();
@@ -161,6 +164,20 @@ export async function handleAnalyzeRequest(
     });
     return NextResponse.json(validated);
   } catch (err) {
+    if (err instanceof AiNotConfiguredError) {
+      // Finalization: analysis requires a real AI key. Fail loudly (503)
+      // instead of silently decomposing with a mock/heuristic.
+      return NextResponse.json(
+        { error: "AI is not configured", code: err.code, detail: err.message },
+        { status: err.status },
+      );
+    }
+    if (err instanceof AiUpstreamError) {
+      return NextResponse.json(
+        { error: "AI provider request failed", code: err.code, detail: err.message },
+        { status: err.status },
+      );
+    }
     if (err instanceof PersistenceError) {
       // Phase 7: database-mode persistence failures fail loudly (401 when a
       // signed-in owner is required but missing, 500 for write failures) —

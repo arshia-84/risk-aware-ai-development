@@ -4,17 +4,20 @@
 // Protected: / (the workspace), /dashboard and /dashboard/*, /demo and /demo/*.
 // An unauthenticated request is redirected to /login?callbackUrl=<original path>.
 // The redirect is built here, not by Auth.js, so it uses the pinned public origin
-// (NEXTAUTH_URL) instead of the internal host the server sees behind a proxy.
+// (lib/config/appUrl `getAppUrl()` — NEXT_PUBLIC_APP_URL/NEXTAUTH_URL) instead of
+// the internal host the server sees behind a proxy. With nothing pinned it falls
+// back to the request origin (local development behind arbitrary ports).
 // The matcher below must stay in sync with PROTECTED_PATHS in lib/auth/config.ts.
 
 import NextAuth from "next-auth";
 import { NextResponse } from "next/server";
 import { authConfig, isAuthorizedRequest } from "@lib/auth/config";
+import { getPinnedAppUrl } from "@lib/config/appUrl";
 
 const { auth } = NextAuth(authConfig);
 
 function publicOrigin(requestOrigin: string): string {
-  const pinned = (process.env.NEXTAUTH_URL ?? process.env.AUTH_URL ?? "").trim();
+  const pinned = getPinnedAppUrl();
   if (!pinned) return requestOrigin;
   try {
     return new URL(pinned).origin;

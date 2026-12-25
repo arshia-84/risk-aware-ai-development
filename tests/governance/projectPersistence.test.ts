@@ -54,7 +54,6 @@ const ENV_KEYS = [
   "GOVERNANCE_AUDIT_LEDGER_PATH",
   "GOVERNANCE_ANALYZED_TASKS_PATH",
   "GOVERNANCE_PROJECTS_PATH",
-  "GOVERNANCE_ENQUEUE",
   "REDIS_URL",
   "ALLOW_DEV_IMPERSONATION",
 ] as const;
@@ -276,7 +275,6 @@ async function useTempLocalEnv(): Promise<string> {
   process.env.GOVERNANCE_AUDIT_LEDGER_PATH = path.join(tmpDir, "audit-ledger.json");
   process.env.GOVERNANCE_ANALYZED_TASKS_PATH = path.join(tmpDir, "analyzed-tasks.json");
   process.env.GOVERNANCE_PROJECTS_PATH = path.join(tmpDir, "projects.json");
-  process.env.GOVERNANCE_ENQUEUE = "false";
   process.env.REDIS_URL = "";
   delete process.env.ALLOW_DEV_IMPERSONATION;
   clearAnalyzedGovernanceTasks(true);

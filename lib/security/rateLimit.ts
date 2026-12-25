@@ -7,7 +7,7 @@
 //     and free of extra infrastructure. On multi-instance/serverless
 //     deployments each instance counts independently, so the effective limit
 //     is `limit × instance count` — set `RATE_LIMIT_STORE=redis` together
-//     with `REDIS_URL` (already required for BullMQ) for a shared counter.
+//     with `REDIS_URL` for a shared counter.
 //   * Redis failures (unreachable, timeouts) fall back to the in-memory
 //     counter and are reported via `store: "redis-fallback-memory"` instead
 //     of failing the request: availability of the governance flow must not
@@ -26,14 +26,13 @@
 //   RATE_LIMIT_ANALYZE_PER_MINUTE=30         POST /api/projects/analyze
 //   RATE_LIMIT_ANALYZE_STREAM_PER_MINUTE=20  POST /api/projects/analyze/stream
 //   RATE_LIMIT_TASKS_PER_MINUTE=120          POST /api/tasks/[id]/*
-//   RATE_LIMIT_VCS_PER_MINUTE=60             /api/vcs/*
 //   RATE_LIMIT_AUDIT_PER_MINUTE=120          GET  /api/projects/[id]/audit
 //   RATE_LIMIT_AUTH_PER_MINUTE=30            POST /api/auth/signup, /api/auth/callback/credentials
 //   RATE_LIMIT_TRUST_PROXY_HEADERS=true      honour X-Forwarded-For
 
 import { NextResponse } from "next/server";
 
-export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "vcs" | "audit" | "auth";
+export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "audit" | "auth";
 
 export type RateLimitStoreKind = "memory" | "redis" | "redis-fallback-memory" | "disabled";
 
@@ -60,7 +59,6 @@ export const RATE_LIMIT_DEFAULTS: Record<RateLimitBucket, number> = {
   analyze: 30,
   "analyze-stream": 20,
   tasks: 120,
-  vcs: 60,
   audit: 120,
   auth: 30,
 };
@@ -94,7 +92,6 @@ export function getRateLimitConfig(env: NodeJS.ProcessEnv = process.env): RateLi
         100_000,
       ),
       tasks: parsePositiveInt(env.RATE_LIMIT_TASKS_PER_MINUTE, RATE_LIMIT_DEFAULTS.tasks, 100_000),
-      vcs: parsePositiveInt(env.RATE_LIMIT_VCS_PER_MINUTE, RATE_LIMIT_DEFAULTS.vcs, 100_000),
       audit: parsePositiveInt(env.RATE_LIMIT_AUDIT_PER_MINUTE, RATE_LIMIT_DEFAULTS.audit, 100_000),
       auth: parsePositiveInt(env.RATE_LIMIT_AUTH_PER_MINUTE, RATE_LIMIT_DEFAULTS.auth, 100_000),
     },
