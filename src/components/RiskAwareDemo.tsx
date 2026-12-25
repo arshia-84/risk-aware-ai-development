@@ -47,6 +47,7 @@ import {
 } from "@/components/governance/ApprovalDrawer";
 import { AuditLedgerDrawer } from "@/components/governance/AuditLedgerDrawer";
 import { CodeDiff, type CodeDiffFile } from "@/components/editor/CodeDiff";
+import { HandoffPromptSection } from "@/components/handoff/HandoffPromptSection";
 import {
   ApiClientError,
   analyzeProjectStream,
@@ -1037,7 +1038,7 @@ export default function RiskAwareDemo({
       {
         path: `src/${selectedComponent.id}.ts`,
         kind: "implementation",
-        content: `// Task: ${selectedComponent.title} (${selectedComponent.riskLevel} RISK)\n// Status: ${selectedComponent.status}\n// Recommended Action: ${selectedComponent.recommendedAction}\n//\n// Click "Generate Code & Run Checks" to synthesize implementation & Vitest test files\n// via POST /api/tasks/${selectedComponent.id}/execute.\n`,
+        content: `// TEMPLATE PREVIEW (legacy). Not generated code.\n// Task: ${selectedComponent.title} (${selectedComponent.riskLevel} RISK)\n// Use the Handoff Prompt above with your coding agent, or run "Generate Code & Run Checks"\n// (POST /api/tasks/${selectedComponent.id}/execute) to produce reviewed output.\n`,
       },
     ];
   }, [selectedComponent]);
@@ -1470,7 +1471,22 @@ export default function RiskAwareDemo({
                     )}
                 </div>
 
-                {/* Monaco Code & Diff Viewer (Deliverable 2) */}
+                {/* Handoff Prompt (all tiers): the primary output for any coding agent. */}
+                <HandoffPromptSection
+                  taskId={selectedComponent.id}
+                  riskLevel={selectedComponent.riskLevel}
+                  approvedByHuman={selectedComponent.approvedByHuman}
+                  fetcher={fetcher}
+                />
+
+                {/* Legacy Monaco code viewer. Shown as a template preview unless real
+                    pipeline output exists; it is not the handoff prompt. */}
+                <div className="space-y-1.5" data-testid="legacy-code-preview">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                    {selectedComponent.generatedCode?.files?.length
+                      ? "Generated code (legacy pipeline output)"
+                      : "Template preview (legacy). Not generated code."}
+                  </p>
                 <CodeDiff
                   taskId={selectedComponent.id}
                   taskTitle={selectedComponent.title}
@@ -1501,6 +1517,7 @@ export default function RiskAwareDemo({
                           : null
                   }
                 />
+                </div>
 
                 {/* Verification & Sandbox Output */}
                 <div>

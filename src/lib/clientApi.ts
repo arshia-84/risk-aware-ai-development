@@ -420,3 +420,26 @@ export async function requestTaskPullRequestApi(
   }
   return payload;
 }
+
+export interface HandoffPromptResponse {
+  prompt: string;
+  format: "markdown";
+  tier: "LOW" | "MEDIUM" | "HIGH";
+  ready: true;
+}
+
+/** GET /api/tasks/[id]/handoff. Throws ApiClientError (409 APPROVAL_REQUIRED) while a HIGH task is locked. */
+export async function fetchHandoffPromptApi(taskId: string, options: { fetcher?: typeof fetch } = {}): Promise<HandoffPromptResponse> {
+  const fetcher = options.fetcher ?? globalThis.fetch;
+  const response = await fetcher(`/api/tasks/${encodeURIComponent(taskId)}/handoff`, {
+    method: "GET",
+    cache: "no-store",
+  });
+  const payload = (await readJsonSafe(response)) as Record<string, unknown> | null;
+  if (!response.ok || !payload) {
+    const message = typeof payload?.error === "string" ? payload.error : `Failed to build the handoff prompt (HTTP ${response.status})`;
+    const code = typeof payload?.code === "string" ? payload.code : undefined;
+    throw new ApiClientError(message, response.status, code, payload);
+  }
+  return payload as unknown as HandoffPromptResponse;
+}

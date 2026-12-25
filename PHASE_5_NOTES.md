@@ -189,3 +189,13 @@ above rather than hidden.
        deployed env matches the `.env.example` matrix and nothing else.
 10. [ ] Smoke the CSP in a real browser (Monaco loads from jsdelivr or the
         fallback viewer engages cleanly) before announcing the launch.
+
+---
+
+## Addendum (post-Phase-6): placeholder code snippet replaced
+
+The workspace's Monaco panel previously showed a placeholder comment for tasks with no generated code. That
+text looked like real output. It is now labelled "Template preview (legacy). Not generated code." The
+handoff prompt (`GET /api/tasks/[id]/handoff`, see `PHASE_6_NOTES.md` §10) is the output to use with a
+coding agent. The generate/verify pipeline and the Monaco viewer are unchanged.
+

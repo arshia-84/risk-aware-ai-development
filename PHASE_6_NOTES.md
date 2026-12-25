@@ -269,3 +269,26 @@ Phase 6 gaps. Confirm or reorder them before Phase 7 starts.
 8. **Audit attribution:** store the account `id` (not only the email) on every audit entry, and
    add a backfill for Phase 5 entries.
 9. **Secret hygiene:** rotate `NEXTAUTH_SECRET` with a documented dual-key window.
+
+---
+
+## 10. Addendum: Handoff Prompts (all tiers)
+
+Added after Phase 6 was reviewed and merged. Full detail is in the README ("Handoff prompts").
+
+- `lib/ai/handoffPrompt.ts`: pure `buildHandoffPrompt(task, context)`. It returns Markdown with the
+  goal, risk tier, five dimensions, failure modes, required controls, acceptance criteria,
+  constraints, governance record, project context, and the footer
+  "Paste this prompt into your coding agent (Claude Code, Cursor, Copilot, Aider)."
+- `GET /api/tasks/[id]/handoff` returns `{ prompt, format: "markdown", tier, ready }`:
+  - LOW and MEDIUM: 200 immediately. MEDIUM notes that peer review is required before merge.
+  - HIGH without an APPROVED ledger decision: 409 `APPROVAL_REQUIRED`, no prompt body.
+  - HIGH approved: 200. The prompt includes reviewer-selected controls, rationale, reviewer, timestamp,
+    `auditId`, and `entryHash`, all read from the audit ledger.
+- The workspace shows a Handoff Prompt section (Copy Prompt, Download .md) for every task. HIGH tasks
+  show "Approve first" until approved.
+- The Monaco snippet that previously showed placeholder code is now labelled
+  "Template preview (legacy). Not generated code."
+- Project context: GitHub repo comes from `GITHUB_REPO` and base branch from `GITHUB_BASE_BRANCH`
+  (default `main`). The project's display name is not stored on governance tasks, so it is omitted.
+

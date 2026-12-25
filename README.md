@@ -115,7 +115,9 @@ With no database/Redis the app still runs end-to-end: approvals persist to
 registry, sandbox tests report `SKIPPED`. This is a demo mode, not a
 production data store — `/api/health` will say `degraded`.
 
-Try the API:
+Try the API. Governance calls need a signed-in session (see `PHASE_6_NOTES.md`).
+The `x-actor-*` headers below work only when `NODE_ENV` is not `production` and
+`ALLOW_DEV_IMPERSONATION=true`; a real session always takes precedence.
 
 ```bash
 curl -X POST http://localhost:3000/api/projects/analyze \
@@ -141,6 +143,30 @@ curl 'http://localhost:3000/api/projects/demo-project/audit?format=csv' \
 curl http://localhost:3000/api/health
 ```
 
+### Handoff prompts (all risk tiers)
+
+After analysis, every task has a **Handoff Prompt**: a governance-signed Markdown brief
+for any coding agent (Claude Code, Cursor, Copilot, Aider). It contains the goal, risk
+tier, the five risk dimensions, failure modes, required controls, acceptance criteria,
+constraints, and a governance record.
+
+```bash
+# LOW / MEDIUM: 200 as soon as the task exists.
+curl http://localhost:3000/api/tasks/docs-page/handoff -H "cookie: $SESSION_COOKIE"
+# -> { "prompt": "# Handoff prompt: …", "format": "markdown", "tier": "LOW", "ready": true }
+
+# HIGH: 409 APPROVAL_REQUIRED until a reviewer approves through the gate.
+# After approval, the prompt adds the reviewer's controls, rationale, audit id, and entry hash.
+curl -i http://localhost:3000/api/tasks/authentication/handoff -H "cookie: $SESSION_COOKIE"
+```
+
+The approval status is read from the append-only audit ledger, never from the client.
+In the workspace, each selected task shows a Handoff Prompt section with **Copy Prompt**
+and **Download .md** buttons. HIGH tasks show "Approve first" until they are approved.
+
+The earlier Monaco "code" snippet was a placeholder template. It is now labelled
+**Template preview (legacy). Not generated code.** The handoff prompt is the output to use.
+
 ## Environment variables
 
 See [`.env.example`](.env.example) for the annotated template (required vs
@@ -151,7 +177,8 @@ optional marked inline). Summary:
 | `DATABASE_URL` | ✅ | Postgres for Prisma. Unreachable → file-ledger fallback (reported). |
 | `REDIS_URL` | ✅ | BullMQ + trusted state + shared rate limits. Unreachable → side effects reported not-queued. |
 | `NEXTAUTH_SECRET`, `NEXTAUTH_URL` | ✅ once authN lands | Installed but **not yet wired** — see Known limitations. |
-| `GITHUB_TOKEN`, `GITHUB_REPO` | Only for live PRs | Unset/placeholder → explicit `GITHUB_TOKEN_MISSING`. |
+| `GITHUB_TOKEN`, `GITHUB_REPO` | Only for live PRs | Unset/placeholder → explicit `GITHUB_TOKEN_MISSING`. `GITHUB_REPO` also feeds the handoff prompt's project context. |
+| `GITHUB_BASE_BRANCH` | Optional | Base branch named in handoff prompts (default `main`). |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional | Unset/placeholder → deterministic offline fallbacks. |
 | `NEXTAUTH_SECRET` / `NEXTAUTH_URL` | Required in prod | Auth.js sessions (Phase 6). Governance fails closed (501) without the secret. See `PHASE_6_NOTES.md`. |
 | `ALLOW_DEV_IMPERSONATION` | Must stay unset in prod | Dev-only `x-actor-*` fallback; ignored when `NODE_ENV=production`. |
@@ -265,11 +292,12 @@ rollback: see [`DEPLOYMENT.md`](DEPLOYMENT.md). Container images:
 │  ├─ risk/                  # Risk Engine: scoring, policy overrides, SSE analyze
 │  ├─ autonomy/ queue/ sandbox/ ai/   # pipeline, BullMQ, Tree-sitter/Semgrep/Docker checks
 │  ├─ auth/ audit/ governance/       # RBAC, hash chain, approval service, runtime wiring
+│  ├─ ai/handoffPrompt.ts   # governance-signed Handoff Prompt (all tiers)
 │  ├─ vcs/github.ts         # Octokit PR policy (LOW ready / MEDIUM draft / HIGH gated)
 │  └─ security/             # Phase 5: rate limiting, HTTP error contract
 ├─ prisma/                   # schema + baseline migration + seed
 ├─ src/app/api/              # analyze(+stream), tasks approve/reject/execute,
-│                            # projects/[id]/audit, vcs/*, health
+│                            # projects/[id]/audit, tasks/[id]/handoff, vcs/*, health
 ├─ src/components/           # workspace UI, Monaco CodeDiff, Approval/Audit drawers
 └─ tests/                    # Vitest unit/component/API + security + e2e suites
 ```
