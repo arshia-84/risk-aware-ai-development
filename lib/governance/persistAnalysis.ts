@@ -111,6 +111,8 @@ export function toStoredTaskDetail(
     riskDimensions: { ...component.riskDimensions },
     recommendedAction: component.recommendedAction,
     potentialConsequences: component.potentialConsequences ? [...component.potentialConsequences] : undefined,
+    ...(component.description ? { description: component.description } : {}),
+    ...(component.acceptanceCriteria ? { acceptanceCriteria: [...component.acceptanceCriteria] } : {}),
   };
 }
 

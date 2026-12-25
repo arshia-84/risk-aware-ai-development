@@ -1,15 +1,16 @@
 "use client";
 
-// Risk-Aware AI Development — Live Workspace UI (Phase 4)
+// Risk-Aware AI Development — workspace UI.
 //
-// Wired directly to real backend APIs (no hardcoded simulated components):
+// Wired directly to real backend APIs:
 //   - POST /api/projects/analyze       (SSE streaming + JSON fallback)
-//   - POST /api/tasks/[id]/execute     (real Phase 2 codegen + static check + sandbox + diff)
 //   - POST /api/tasks/[id]/approve     (via ApprovalDrawer)
 //   - POST /api/tasks/[id]/reject      (via ApprovalDrawer)
+//   - GET  /api/tasks/[id]/handoff     (LLM-written, governance-signed prompt)
 //   - GET  /api/projects/[id]/audit    (chain-verified SHA-256 ledger + JSON/CSV export)
-//   - GET  /api/vcs/status             (reports GITHUB_TOKEN configuration explicitly)
-//   - POST /api/vcs/pull-request       (Octokit PR policy: LOW ready / MEDIUM draft / HIGH gated)
+//
+// The workspace never generates code: analysis produces governed tasks, and
+// each task's deliverable is its handoff prompt for an external coding agent.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -24,18 +25,15 @@ import {
   Download,
   ExternalLink,
   FileCheck2,
-  GitPullRequest,
   Info,
   Layers,
   Lock,
-  Play,
   RefreshCw,
   RotateCcw,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Terminal,
   UserCheck,
 } from "lucide-react";
 import { AnalysisScanner } from "@/components/analysis/AnalysisScanner";
@@ -46,27 +44,21 @@ import {
   type ApprovalDecisionEvent,
 } from "@/components/governance/ApprovalDrawer";
 import { AuditLedgerDrawer } from "@/components/governance/AuditLedgerDrawer";
-import { CodeDiff, type CodeDiffFile } from "@/components/editor/CodeDiff";
 import { HandoffPromptSection } from "@/components/handoff/HandoffPromptSection";
 import {
   ApiClientError,
   analyzeProjectStream,
-  executeTaskApi,
   fetchProjectAuditApi,
   fetchProjectAuditCsvApi,
-  fetchVcsStatusApi,
   isDevImpersonationUiEnabled,
-  requestTaskPullRequestApi,
 } from "@/lib/clientApi";
 import type { AnalyzedComponent, PipelineStage, RiskLevel } from "@lib/risk/types";
 import { overallTier } from "@lib/risk/scoring";
-import type { VcsConfigStatus } from "@lib/vcs/github";
 import type {
   ActorRole,
   AuditReportClient,
   DashboardTask,
   RiskFilter,
-  TaskPrState,
   UiTaskStatus,
 } from "@/types/ui";
 
@@ -99,7 +91,7 @@ const PROMPT_PRESETS: ReadonlyArray<{ label: string; prompt: string }> = [
 interface SessionLogEntry {
   id: string;
   timestamp: string;
-  actor: "RISK_ENGINE" | "AI_AGENT" | "HUMAN_REVIEWER" | "VCS";
+  actor: "RISK_ENGINE" | "HUMAN_REVIEWER";
   message: string;
   level: "info" | "success" | "warn" | "danger";
 }
@@ -110,14 +102,6 @@ const DEFAULT_DIMENSIONS = {
   financialBillingExposure: 0,
   infraSchemaMutation: 0,
   externalApiBlastRadius: 0,
-};
-
-const IDLE_PR_STATE: TaskPrState = {
-  status: "idle",
-  message: "No GitHub PR requested yet.",
-  pr: null,
-  warnings: [],
-  githubConfigured: false,
 };
 
 function formatTimestamp(): string {
@@ -143,7 +127,6 @@ function statusFromAuditDecision(decision: "APPROVED" | "REJECTED" | undefined):
 function mapAnalyzedComponentToTask(
   comp: AnalyzedComponent,
   projectId: string,
-  vcsConfig: VcsConfigStatus | null,
   auditReport: AuditReportClient | null,
 ): DashboardTask {
   const matchingEntries = (auditReport?.entries ?? []).filter((e) => e.taskId === comp.id);
@@ -178,18 +161,11 @@ function mapAnalyzedComponentToTask(
         ? [...comp.recommendedMitigations]
         : ["Input validation & boundary enforcement", "Security review & automated tests"],
     status: gateState.status,
-    progress: 0,
     approvedByHuman: gateState.approvedByHuman,
-    generatedCode: null,
-    diff: null,
-    verificationSummary: [],
-    pipelineEvents: [],
+    description: comp.description ?? comp.recommendedAction,
+    acceptanceCriteria: comp.acceptanceCriteria ?? [],
     approvalEntryId: latestEntry?.id,
     approvalEntryHash: latestEntry?.entryHash,
-    prState: {
-      ...IDLE_PR_STATE,
-      githubConfigured: vcsConfig?.githubConfigured ?? false,
-    },
   };
 }
 
@@ -210,13 +186,9 @@ function applyAuditReportToTasks(tasks: DashboardTask[], auditReport: AuditRepor
       };
     }
 
-    const alreadyExecuted =
-      task.status === "COMPLETED" ||
-      task.status === "PEER_REVIEW" ||
-      task.status === "VERIFICATION_PENDING";
     return {
       ...task,
-      status: alreadyExecuted ? task.status : task.riskLevel === "HIGH" ? "APPROVED" : task.status,
+      status: task.riskLevel === "HIGH" ? "APPROVED" : task.status,
       approvedByHuman: true,
       approvalEntryId: latest.id,
       approvalEntryHash: latest.entryHash,
@@ -284,20 +256,6 @@ function StatusPill({ status }: { status: UiTaskStatus }) {
       label: "Approved — Unlocked",
       cls: "text-emerald-300 bg-emerald-950/50 border-emerald-500/35",
     },
-    RUNNING: { label: "Generating…", cls: "text-cyan-300 bg-cyan-950/60 border-cyan-500/30" },
-    PEER_REVIEW: {
-      label: "Peer Review Required",
-      cls: "text-amber-300 bg-amber-950/50 border-amber-500/35",
-    },
-    VERIFICATION_PENDING: {
-      label: "Verification Pending",
-      cls: "text-sky-300 bg-sky-950/50 border-sky-500/30",
-    },
-    COMPLETED: {
-      label: "Verified",
-      cls: "text-emerald-300 bg-emerald-950/60 border-emerald-500/30",
-    },
-    FAILED: { label: "Failed", cls: "text-rose-300 bg-rose-950/60 border-rose-500/35" },
     REJECTED: {
       label: "Rejected / Halted",
       cls: "text-slate-400 bg-slate-900 border-slate-700 line-through",
@@ -342,7 +300,7 @@ export default function RiskAwareDemo({
   const [analysisStages, setAnalysisStages] = useState<PipelineStage[]>([]);
   const [analysisTransport, setAnalysisTransport] = useState<"sse" | "json-fallback" | null>(null);
   const [analysisProgress, setAnalysisProgress] = useState(0);
-  const [analysisSource, setAnalysisSource] = useState<"llm" | "fallback" | null>(null);
+  const [analysisSource, setAnalysisSource] = useState<"llm" | "mock" | null>(null);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [persistedMode, setPersistedMode] = useState<string | null>(null);
 
@@ -351,8 +309,6 @@ export default function RiskAwareDemo({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filterRisk, setFilterRisk] = useState<RiskFilter>("ALL");
 
-  const [isDeveloping, setIsDeveloping] = useState(false);
-  const [activePipelineId, setActivePipelineId] = useState<string | null>(null);
 
   // Governance & Audit State
   // Phase 6: the acting identity is the signed-in Auth.js session. The dev-only
@@ -371,9 +327,6 @@ export default function RiskAwareDemo({
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
 
-  // VCS Configuration Status (never silent when GITHUB_TOKEN is missing)
-  const [vcsConfig, setVcsConfig] = useState<VcsConfigStatus | null>(null);
-  const [vcsRepoInput, setVcsRepoInput] = useState("");
 
   // Drawers
   const [approvalDrawerOpen, setApprovalDrawerOpen] = useState(false);
@@ -415,11 +368,8 @@ export default function RiskAwareDemo({
     const low = components.filter((c) => c.riskLevel === "LOW").length;
     const medium = components.filter((c) => c.riskLevel === "MEDIUM").length;
     const high = components.filter((c) => c.riskLevel === "HIGH").length;
-    const completed = components.filter(
-      (c) =>
-        c.status === "COMPLETED" ||
-        c.status === "PEER_REVIEW" ||
-        c.status === "VERIFICATION_PENDING",
+    const handoffsReady = components.filter(
+      (c) => c.status !== "REJECTED" && (c.riskLevel !== "HIGH" || c.approvedByHuman),
     ).length;
     const pendingApproval = components.filter(
       (c) => c.riskLevel === "HIGH" && !c.approvedByHuman && c.status !== "REJECTED",
@@ -432,7 +382,7 @@ export default function RiskAwareDemo({
       low,
       medium,
       high,
-      completed,
+      handoffsReady,
       pendingApproval,
       avgScore: overallScore || computedScore,
       overallTier: overallTier(
@@ -501,20 +451,6 @@ export default function RiskAwareDemo({
     [projectId, actorRole, actorEmail, fetcher],
   );
 
-  // Load GET /api/vcs/status
-  const refreshVcsStatus = useCallback(async () => {
-    try {
-      const status = await fetchVcsStatusApi({ fetcher });
-      setVcsConfig(status);
-      if (status.defaultRepo && !vcsRepoInput) {
-        setVcsRepoInput(status.defaultRepo);
-      }
-      return status;
-    } catch {
-      return null;
-    }
-  }, [fetcher, vcsRepoInput]);
-
   // Real POST /api/projects/analyze (SSE stream + JSON fallback) + GET /api/projects/[id]/audit
   const runProjectAnalysis = useCallback(
     async (
@@ -534,8 +470,6 @@ export default function RiskAwareDemo({
       const controller = new AbortController();
       abortRef.current = controller;
 
-      setIsDeveloping(false);
-      setActivePipelineId(null);
       setApprovalDrawerOpen(false);
       setPhase("ANALYZING");
       setAnalysisError(null);
@@ -594,9 +528,8 @@ export default function RiskAwareDemo({
         const resolvedProjectId = result.projectId ?? targetProjectId;
         const currentAudit = await auditPromise;
 
-        const vcsStatus = vcsConfig ?? (await refreshVcsStatus());
         const mappedTasks = result.components.map((comp) =>
-          mapAnalyzedComponentToTask(comp, resolvedProjectId, vcsStatus, currentAudit),
+          mapAnalyzedComponentToTask(comp, resolvedProjectId, currentAudit),
         );
 
         setProjectId(resolvedProjectId);
@@ -632,36 +565,30 @@ export default function RiskAwareDemo({
       } catch (error) {
         if (controller.signal.aborted) return;
         const msg =
-          error instanceof ApiClientError
-            ? `${error.message}`
-            : error instanceof Error
-              ? error.message
-              : String(error);
+          error instanceof ApiClientError && error.code === "AI_NOT_CONFIGURED"
+            ? "AI is not configured on the server. Set OPENAI_API_KEY (or AI_PROVIDER=anthropic with ANTHROPIC_API_KEY) and restart the server."
+            : error instanceof ApiClientError
+              ? `${error.message}`
+              : error instanceof Error
+                ? error.message
+                : String(error);
         setPhase("ERROR");
         setAnalysisError(msg);
         setAnalysisProgress(0);
         pushLog("RISK_ENGINE", `POST /api/projects/analyze failed: ${msg}`, "danger");
       }
     },
-    [actorRole, actorEmail, fetcher, pushLog, refreshVcsStatus, vcsConfig],
+    [actorRole, actorEmail, fetcher, pushLog],
   );
 
-  // Hydrate VCS config status on mount (read-only) and optionally run initial analysis.
+  // Optionally run the initial analysis on mount.
   useEffect(() => {
     if (autoLoadedRef.current) return;
     autoLoadedRef.current = true;
-    void (async () => {
-      const status = await refreshVcsStatus();
-      if (status && !status.githubConfigured) {
-        pushLog("VCS", status.reason ?? "GITHUB_TOKEN is not configured — VCS runs in graceful fallback mode.", "warn");
-      } else if (status?.githubConfigured) {
-        pushLog("VCS", "GITHUB_TOKEN is configured — Octokit pull request creation is enabled.", "success");
-      }
-      if (autoLoad) {
-        await runProjectAnalysis(initialPrompt, DEFAULT_PROJECT_ID);
-      }
-    })();
-  }, [autoLoad, initialPrompt, refreshVcsStatus, runProjectAnalysis, pushLog]);
+    if (autoLoad) {
+      void runProjectAnalysis(initialPrompt, DEFAULT_PROJECT_ID);
+    }
+  }, [autoLoad, initialPrompt, runProjectAnalysis]);
 
   // Re-fetch audit whenever acting reviewer role changes (demonstrates real RBAC 403 for developer).
   const handleActorRoleChange = useCallback(
@@ -687,224 +614,6 @@ export default function RiskAwareDemo({
     [projectId, refreshAudit, pushLog],
   );
 
-  // Execute a single task via POST /api/tasks/[id]/execute
-  const executeSingleTask = useCallback(
-    async (task: DashboardTask) => {
-      setActivePipelineId(task.id);
-      setComponents((prev) =>
-        prev.map((c) => (c.id === task.id ? { ...c, status: "RUNNING", progress: 35 } : c)),
-      );
-      pushLog(
-        "AI_AGENT",
-        `Executing "${task.title}" via POST /api/tasks/${task.id}/execute (${task.riskLevel} risk)...`,
-        "info",
-      );
-
-      try {
-        const result = await executeTaskApi(
-          task.id,
-          {
-            projectId: task.projectId,
-            title: task.title,
-            prompt: task.recommendedAction || task.title,
-            riskTier: task.riskLevel,
-            riskScore: task.riskScore,
-            whyRisky: task.whyRisky,
-            whatCouldGoWrong: task.whatCouldGoWrong,
-            recommendedAction: task.recommendedAction,
-            recommendedMitigations: task.recommendedMitigations,
-            selectedMitigations: [],
-          },
-          { fetcher },
-        );
-
-        const verifLines: string[] = [];
-        if (result.verification) {
-          verifLines.push(`Overall verification: ${result.verification.status}`);
-          if (result.verification.staticCheck) {
-            verifLines.push(
-              `Static check (${result.verification.staticCheck.mode ?? "unknown"}): ${result.verification.staticCheck.status ?? "UNKNOWN"}`,
-            );
-          }
-          if (result.verification.tests) {
-            verifLines.push(
-              `Sandbox tests (${result.verification.tests.mode ?? "unknown"}): ${result.verification.tests.status ?? "UNKNOWN"}${
-                result.verification.tests.reason ? ` — ${result.verification.tests.reason}` : ""
-              }`,
-            );
-          }
-        }
-
-        let nextStatus: UiTaskStatus = "COMPLETED";
-        if (result.state === "BLOCKED_APPROVAL") nextStatus = "BLOCKED_APPROVAL";
-        else if (result.state === "REJECTED") nextStatus = "REJECTED";
-        else if (result.state === "PEER_REVIEW") nextStatus = "PEER_REVIEW";
-        else if (result.state === "VERIFICATION_PENDING") nextStatus = "VERIFICATION_PENDING";
-        else if (result.state === "FAILED") nextStatus = "FAILED";
-
-        setComponents((prev) =>
-          prev.map((c) => {
-            if (c.id !== task.id) return c;
-            return {
-              ...c,
-              status: nextStatus,
-              progress: result.blocked ? 0 : 100,
-              approvedByHuman: result.approvalStatus === "APPROVED",
-              generatedCode: result.generatedCode ?? c.generatedCode,
-              diff: result.diff ?? c.diff,
-              verificationSummary: verifLines,
-              pipelineEvents: result.events ?? [],
-              approvalEntryId: result.approvalEntryId ?? c.approvalEntryId,
-              approvalEntryHash: result.approvalEntryHash ?? c.approvalEntryHash,
-            };
-          }),
-        );
-
-        if (result.blocked) {
-          pushLog("RISK_ENGINE", `Intercepted "${task.title}": ${result.message}`, "danger");
-        } else {
-          pushLog(
-            "AI_AGENT",
-            `"${task.title}" -> ${result.state}: ${result.message}`,
-            nextStatus === "FAILED" ? "danger" : nextStatus === "PEER_REVIEW" ? "warn" : "success",
-          );
-        }
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        setComponents((prev) =>
-          prev.map((c) => (c.id === task.id ? { ...c, status: "FAILED", progress: 0 } : c)),
-        );
-        pushLog("AI_AGENT", `Execution failed for "${task.title}": ${msg}`, "danger");
-      } finally {
-        setActivePipelineId(null);
-      }
-    },
-    [fetcher, pushLog],
-  );
-
-  // Step 4: Start tiered development pipeline (LOW + MEDIUM via real API; HIGH intercepted)
-  const handleStartDevelopment = useCallback(async () => {
-    if (isDeveloping || phase === "ANALYZING") return;
-    setIsDeveloping(true);
-
-    const highBlocked = components.filter(
-      (c) => c.riskLevel === "HIGH" && !c.approvedByHuman && c.status !== "REJECTED",
-    );
-    if (highBlocked.length > 0) {
-      setComponents((prev) =>
-        prev.map((c) =>
-          c.riskLevel === "HIGH" && !c.approvedByHuman && c.status !== "REJECTED"
-            ? { ...c, status: "BLOCKED_APPROVAL" }
-            : c,
-        ),
-      );
-      pushLog(
-        "RISK_ENGINE",
-        `Human Approval Gate enforced: blocked ${highBlocked.length} HIGH-risk task(s) from auto-generation.`,
-        "danger",
-      );
-    }
-
-    const runnable = components.filter(
-      (c) =>
-        (c.riskLevel === "LOW" || c.riskLevel === "MEDIUM" || (c.riskLevel === "HIGH" && c.approvedByHuman)) &&
-        c.status !== "COMPLETED" &&
-        c.status !== "PEER_REVIEW" &&
-        c.status !== "VERIFICATION_PENDING" &&
-        c.status !== "REJECTED",
-    );
-
-    if (runnable.length === 0) {
-      pushLog("AI_AGENT", "No pending runnable tasks (LOW/MEDIUM or approved HIGH) to execute.", "info");
-      setIsDeveloping(false);
-      return;
-    }
-
-    try {
-      for (const task of runnable) {
-        await executeSingleTask(task);
-      }
-    } finally {
-      setIsDeveloping(false);
-    }
-  }, [isDeveloping, phase, components, executeSingleTask, pushLog]);
-
-  // Request GitHub PR via POST /api/vcs/pull-request
-  const handleCreatePullRequest = useCallback(
-    async (task: DashboardTask, openBlockedDraftPr = false) => {
-      pushLog(
-        "VCS",
-        `Requesting GitHub PR for "${task.title}" (${task.riskLevel} policy) via POST /api/vcs/pull-request...`,
-        "info",
-      );
-
-      try {
-        const result = await requestTaskPullRequestApi(
-          {
-            taskId: task.id,
-            projectId: task.projectId,
-            title: task.title,
-            prompt: task.recommendedAction || task.title,
-            riskTier: task.riskLevel,
-            riskScore: task.riskScore,
-            whyRisky: task.whyRisky,
-            whatCouldGoWrong: task.whatCouldGoWrong,
-            recommendedAction: task.recommendedAction,
-            blastRadius: task.blastRadius,
-            recommendedMitigations: task.recommendedMitigations,
-            verificationStatus:
-              task.status === "COMPLETED"
-                ? "PASS"
-                : task.status === "FAILED"
-                  ? "FAIL"
-                  : task.status === "VERIFICATION_PENDING"
-                    ? "SKIPPED"
-                    : undefined,
-            ...(vcsRepoInput.trim() ? { repo: vcsRepoInput.trim() } : {}),
-            ...(openBlockedDraftPr ? { openBlockedDraftPr: true } : {}),
-          },
-          { fetcher },
-        );
-
-        setComponents((prev) =>
-          prev.map((c) => {
-            if (c.id !== task.id) return c;
-            return {
-              ...c,
-              prState: {
-                status: result.status,
-                message: result.message,
-                policy: result.policy,
-                pr: result.pr,
-                warnings: result.warnings ?? [],
-                githubConfigured: result.githubConfigured,
-                updatedAt: formatTimestamp(),
-              },
-            };
-          }),
-        );
-
-        if (result.ok && result.pr) {
-          pushLog(
-            "VCS",
-            `${result.pr.draft ? "Draft" : "Ready-to-merge"} PR #${result.pr.number} created for "${task.title}": ${result.pr.htmlUrl}`,
-            "success",
-          );
-        } else if (result.status === "missing_token") {
-          pushLog("VCS", `GITHUB_TOKEN missing for "${task.title}": ${result.message}`, "warn");
-        } else if (result.status === "blocked") {
-          pushLog("VCS", `PR blocked for "${task.title}": ${result.message}`, "danger");
-        } else {
-          pushLog("VCS", `PR creation notice for "${task.title}": ${result.message}`, "warn");
-        }
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        pushLog("VCS", `VCS API request failed for "${task.title}": ${msg}`, "danger");
-      }
-    },
-    [vcsRepoInput, fetcher, pushLog],
-  );
-
   // Open Approval Drawer for a task
   const openApprovalDrawerForTask = useCallback((taskId: string) => {
     setApprovalDrawerTaskId(taskId);
@@ -921,24 +630,14 @@ export default function RiskAwareDemo({
             return {
               ...task,
               status: "APPROVED",
-              progress: 0,
               approvedByHuman: true,
               approvalEntryId: event.entryId,
               approvalEntryHash: event.entryHash,
-              prState:
-                task.prState.status === "blocked"
-                  ? {
-                      ...task.prState,
-                      status: "idle",
-                      message: "Human Approval Gate cleared — ready for guardrailed PR.",
-                    }
-                  : task.prState,
             };
           }
           return {
             ...task,
             status: "REJECTED",
-            progress: 0,
             approvedByHuman: false,
             approvalEntryId: event.entryId,
             approvalEntryHash: event.entryHash,
@@ -1025,24 +724,6 @@ export default function RiskAwareDemo({
     void runProjectAnalysis(DEFAULT_PROMPT, DEFAULT_PROJECT_ID);
   }, [runProjectAnalysis]);
 
-  const selectedCodeDiffFiles = useMemo<CodeDiffFile[]>(() => {
-    if (!selectedComponent) return [];
-    if (selectedComponent.generatedCode?.files?.length) {
-      return selectedComponent.generatedCode.files.map((f) => ({
-        path: f.path,
-        content: f.content,
-        kind: f.kind,
-      }));
-    }
-    return [
-      {
-        path: `src/${selectedComponent.id}.ts`,
-        kind: "implementation",
-        content: `// TEMPLATE PREVIEW (legacy). Not generated code.\n// Task: ${selectedComponent.title} (${selectedComponent.riskLevel} RISK)\n// Use the Handoff Prompt above with your coding agent, or run "Generate Code & Run Checks"\n// (POST /api/tasks/${selectedComponent.id}/execute) to produce reviewed output.\n`,
-      },
-    ];
-  }, [selectedComponent]);
-
   return (
     <div className="min-h-screen bg-[#070b12] text-slate-100 selection:bg-cyan-500/30 selection:text-cyan-200">
       {/* Ambient Radial Glow */}
@@ -1061,7 +742,7 @@ export default function RiskAwareDemo({
                   Risk-Aware AI Development
                 </h1>
                 <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
-                  PHASE 4 • LIVE API WORKSPACE
+                  LIVE API WORKSPACE
                 </span>
                 {auditReport && (
                   <button
@@ -1084,7 +765,7 @@ export default function RiskAwareDemo({
                 )}
               </div>
               <p className="text-xs text-slate-400">
-                &ldquo;Let AI Build. Let Risk Decide.&rdquo; — Real Risk Engine, Human Approval Gate, Audit Ledger &amp; Octokit VCS.
+                &ldquo;Let AI Build. Let Risk Decide.&rdquo; — Real Risk Engine, Human Approval Gate, Audit Ledger &amp; Handoff Prompts.
               </p>
             </div>
           </div>
@@ -1106,39 +787,11 @@ export default function RiskAwareDemo({
               <RotateCcw className="h-3.5 w-3.5" />
               Reset
             </button>
-            <button
-              type="button"
-              onClick={() => void handleStartDevelopment()}
-              disabled={isDeveloping || phase === "ANALYZING" || components.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.3)] transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              {isDeveloping ? "Running Pipeline…" : "Start Development"}
-            </button>
           </div>
         </div>
       </header>
 
       <main className="relative mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {/* VCS Status Banner — fails gracefully & never silent when GITHUB_TOKEN is missing */}
-        {vcsConfig && !vcsConfig.githubConfigured && (
-          <div
-            data-testid="vcs-token-banner"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-950/20 px-4 py-2.5 text-xs text-amber-200"
-          >
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>
-                <strong className="font-semibold">VCS Graceful Mode:</strong>{" "}
-                {vcsConfig.reason ?? "GITHUB_TOKEN is not configured."}
-              </span>
-            </div>
-            <span className="font-mono text-[10px] text-amber-300/80">
-              LOW: ready PR · MEDIUM: draft PR · HIGH: gated/blocked PR
-            </span>
-          </div>
-        )}
-
         {/* Step 1: Project Requirements Input & SSE Scanner */}
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1229,7 +882,7 @@ export default function RiskAwareDemo({
             >
               {metrics.low}
             </motion.div>
-            <div className="mt-1 text-[11px] text-slate-400">Ready-to-merge PR</div>
+            <div className="mt-1 text-[11px] text-slate-400">Handoff prompt ready</div>
           </motion.div>
 
           <motion.div layout className="rounded-xl border border-amber-500/20 bg-amber-950/15 p-4">
@@ -1244,7 +897,7 @@ export default function RiskAwareDemo({
             >
               {metrics.medium}
             </motion.div>
-            <div className="mt-1 text-[11px] text-slate-400">Draft PR · peer review</div>
+            <div className="mt-1 text-[11px] text-slate-400">Peer review before merge</div>
           </motion.div>
 
           <motion.div layout className="rounded-xl border border-rose-500/20 bg-rose-950/15 p-4">
@@ -1266,19 +919,19 @@ export default function RiskAwareDemo({
 
           <div className="col-span-2 rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:col-span-1">
             <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-              Pipeline Progress
+              Handoffs Ready
             </div>
             <div className="mt-1.5 font-mono text-2xl font-bold text-cyan-300">
-              {metrics.completed}
+              {metrics.handoffsReady}
               <span className="text-sm font-normal text-slate-500">/{components.length}</span>
             </div>
             <div className="mt-1 truncate text-[11px] text-slate-400">
-              {activePipelineId ? `Running: ${activePipelineId}` : "Idle · ready"}
+              {metrics.pendingApproval > 0 ? `${metrics.pendingApproval} HIGH locked` : "All clear"}
             </div>
           </div>
         </section>
 
-        {/* Main Workspace Grid: Component Cards + Inspector & Monaco Diff Viewer */}
+        {/* Main Workspace Grid: Component Cards + Task Inspector */}
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Component List */}
           <div className="space-y-3 lg:col-span-5">
@@ -1346,12 +999,6 @@ export default function RiskAwareDemo({
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                         <span className="font-mono">{comp.category}</span>
                         <div className="flex items-center gap-2">
-                          {comp.prState.pr?.htmlUrl && (
-                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-cyan-300">
-                              <GitPullRequest className="h-3 w-3" />
-                              PR #{comp.prState.pr.number}
-                            </span>
-                          )}
                           <span className="font-mono">Score {comp.riskScore}/100</span>
                         </div>
                       </div>
@@ -1369,7 +1016,7 @@ export default function RiskAwareDemo({
             </div>
           </div>
 
-          {/* Detailed Task Inspector + Monaco Diff Viewer */}
+          {/* Detailed Task Inspector */}
           <div className="lg:col-span-7">
             {selectedComponent ? (
               <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
@@ -1414,7 +1061,7 @@ export default function RiskAwareDemo({
                   </div>
                 )}
 
-                {/* Action Bar for Selected Task: Execute / Approval Drawer / Create PR */}
+                {/* Action Bar for Selected Task: approval gate or deliverable note. */}
                 <div className="flex flex-wrap items-center gap-2">
                   {selectedComponent.riskLevel === "HIGH" && !selectedComponent.approvedByHuman ? (
                     <button
@@ -1425,50 +1072,16 @@ export default function RiskAwareDemo({
                       <Lock className="h-3.5 w-3.5" />
                       Open Human Approval Drawer
                     </button>
+                  ) : selectedComponent.status === "REJECTED" ? (
+                    <p className="text-xs text-slate-400">
+                      Rejected at the Human Approval Gate — no handoff prompt is released for this task.
+                    </p>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => void executeSingleTask(selectedComponent)}
-                      disabled={activePipelineId !== null || selectedComponent.status === "REJECTED"}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
-                    >
-                      <Terminal className="h-3.5 w-3.5" />
-                      {activePipelineId === selectedComponent.id
-                        ? "Running Phase 2 Pipeline…"
-                        : selectedComponent.generatedCode
-                          ? "Re-run Code & Verification"
-                          : "Generate Code & Run Checks"}
-                    </button>
+                    <p className="text-xs text-slate-400">
+                      This task&apos;s deliverable is the governance-signed handoff prompt below — paste it into
+                      your coding agent to build it.
+                    </p>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => void handleCreatePullRequest(selectedComponent)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:text-white"
-                  >
-                    <GitPullRequest className="h-3.5 w-3.5 text-cyan-400" />
-                    Request GitHub PR (
-                    {selectedComponent.riskLevel === "LOW"
-                      ? "Ready"
-                      : selectedComponent.riskLevel === "MEDIUM"
-                        ? "Draft"
-                        : selectedComponent.approvedByHuman
-                          ? "Approved"
-                          : "Blocked"}
-                    )
-                  </button>
-
-                  {selectedComponent.riskLevel === "HIGH" &&
-                    !selectedComponent.approvedByHuman &&
-                    selectedComponent.status !== "REJECTED" && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCreatePullRequest(selectedComponent, true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 font-mono text-[11px] text-amber-200 transition hover:bg-amber-500/20"
-                      >
-                        Open Blocked Draft PR
-                      </button>
-                    )}
                 </div>
 
                 {/* Handoff Prompt (all tiers): the primary output for any coding agent. */}
@@ -1479,83 +1092,33 @@ export default function RiskAwareDemo({
                   fetcher={fetcher}
                 />
 
-                {/* Legacy Monaco code viewer. Shown as a template preview unless real
-                    pipeline output exists; it is not the handoff prompt. */}
-                <div className="space-y-1.5" data-testid="legacy-code-preview">
-                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-                    {selectedComponent.generatedCode?.files?.length
-                      ? "Generated code (legacy pipeline output)"
-                      : "Template preview (legacy). Not generated code."}
-                  </p>
-                <CodeDiff
-                  taskId={selectedComponent.id}
-                  taskTitle={selectedComponent.title}
-                  files={selectedCodeDiffFiles}
-                  unifiedDiff={selectedComponent.diff}
-                  prUrl={selectedComponent.prState.pr?.htmlUrl ?? null}
-                  prDraft={selectedComponent.prState.pr?.draft}
-                  prStatus={
-                    selectedComponent.prState.status === "idle"
-                      ? selectedComponent.riskLevel === "HIGH" && !selectedComponent.approvedByHuman
-                        ? "PR blocked until Human Approval Gate clears"
-                        : selectedComponent.riskLevel === "MEDIUM"
-                          ? "Draft PR requiring peer review"
-                          : "Ready-to-merge PR eligible (never auto-merged)"
-                      : selectedComponent.prState.message
-                  }
-                  githubNotice={
-                    selectedComponent.prState.status === "missing_token"
-                      ? `${selectedComponent.prState.message}${
-                          selectedComponent.prState.warnings.length > 0
-                            ? ` · ${selectedComponent.prState.warnings.join(" · ")}`
-                            : ""
-                        }`
-                      : selectedComponent.prState.warnings.length > 0
-                        ? selectedComponent.prState.warnings.join(" · ")
-                        : vcsConfig && !vcsConfig.githubConfigured
-                          ? "GITHUB_TOKEN missing — PR creation will fail gracefully until configured."
-                          : null
-                  }
-                />
-                </div>
-
-                {/* Verification & Sandbox Output */}
-                <div>
-                  <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
-                    <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-                    Verification &amp; Sandbox Output
+                {/* LLM description + acceptance criteria for the selected task. */}
+                <div className="space-y-3">
+                  <div>
+                    <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
+                      <Info className="h-3.5 w-3.5 text-cyan-400" />
+                      Description
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-300">{selectedComponent.description}</p>
                   </div>
-                  <div className="space-y-1 rounded-lg border border-slate-800 bg-[#060910] p-3 font-mono text-[11px]">
-                    {selectedComponent.verificationSummary.length > 0 ? (
-                      selectedComponent.verificationSummary.map((line, i) => (
-                        <div
-                          key={i}
-                          className={
-                            line.includes("PASS")
-                              ? "text-emerald-300"
-                              : line.includes("SKIPPED")
-                                ? "text-amber-300"
-                                : line.includes("FAIL")
-                                  ? "text-rose-300"
-                                  : "text-slate-300"
-                          }
-                        >
-                          {line}
-                        </div>
-                      ))
-                    ) : (
-                      <div className="text-slate-500">
-                        {selectedComponent.riskLevel === "HIGH" && !selectedComponent.approvedByHuman
-                          ? "Execution locked until Human Approval Gate clears."
-                          : 'Click "Generate Code & Run Checks" or "Start Development" to execute real static analysis & sandbox checks.'}
+                  {selectedComponent.acceptanceCriteria.length > 0 && (
+                    <div>
+                      <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
+                        <FileCheck2 className="h-3.5 w-3.5 text-emerald-400" />
+                        Acceptance Criteria
                       </div>
-                    )}
-                  </div>
+                      <ul className="list-inside list-disc space-y-1 text-xs leading-relaxed text-slate-300">
+                        {selectedComponent.acceptanceCriteria.map((criterion) => (
+                          <li key={criterion}>{criterion}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
               <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/30 text-xs text-slate-400">
-                Run an analysis to inspect decomposed components and generated diffs.
+                Run an analysis to inspect decomposed components and their handoff prompts.
               </div>
             )}
           </div>
@@ -1712,7 +1275,7 @@ export default function RiskAwareDemo({
             <div className="mb-2.5 flex items-center justify-between">
               <span className="flex items-center gap-1.5 font-mono text-xs font-medium uppercase tracking-wider text-slate-400">
                 <Activity className="h-3.5 w-3.5 text-cyan-400" />
-                Live Autonomy &amp; Governance Event Log
+                Live Governance Event Log
               </span>
               <span className="font-mono text-[11px] text-slate-500">Session Telemetry</span>
             </div>

@@ -3,32 +3,46 @@
 //   LOW / MEDIUM  -> 200 { prompt, format: "markdown", tier, ready: true }
 //   HIGH approved -> 200 (prompt includes reviewer mitigations, rationale, audit id, entry hash)
 //   HIGH not approved / rejected -> 409 APPROVAL_REQUIRED { tier, ready: false }
+//   AI not configured (dev/prod, no key) -> 503 AI_NOT_CONFIGURED
+//   AI provider failure              -> 502 AI_UPSTREAM_FAILED
+//
+// The prompt text is LLM-generated (`lib/ai/llmHandoff.ts`); the deterministic
+// template is used only by the test-only mock gate. The HIGH-risk approval
+// status comes from the append-only audit ledger, never from the client, and
+// is checked before any LLM call.
 //
 // Identity: any authenticated session may read a handoff prompt (developers paste
-// them into their agents). The HIGH-risk approval status comes from the append-only
-// audit ledger, never from the client.
+// them into their agents).
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveActor } from "@lib/auth/actor";
-import { buildHandoffPrompt, getHandoffAvailability, type HandoffApproval, type HandoffProjectContext } from "@lib/ai/handoffPrompt";
+import { generateHandoffPrompt } from "@lib/ai/llmHandoff";
+import { getHandoffAvailability, type HandoffApproval, type HandoffProjectContext } from "@lib/ai/handoffPrompt";
+import { AiNotConfiguredError, AiUpstreamError } from "@lib/ai/provider";
 import { getLatestTaskDecision } from "@lib/governance/auditLookup";
 import { findStoredTaskDetail } from "@lib/governance/demoCatalog";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
 import { formatZodIssues, internalErrorResponse, jsonError } from "@lib/security/http";
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
-import { parseGitHubRepo } from "@lib/vcs/github";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const taskIdParamSchema = z.string().trim().min(1).max(200);
 
+/** Accepts a bare `owner/repo` label for prompt context; anything else is ignored. */
+function repoLabelFromEnv(): string | undefined {
+  const raw = process.env.GITHUB_REPO?.trim();
+  if (!raw) return undefined;
+  return /^[\w.-]+\/[\w.-]+$/.test(raw) ? raw : undefined;
+}
+
 function projectContextFromEnv(projectId: string | null): HandoffProjectContext {
-  const repo = parseGitHubRepo(process.env.GITHUB_REPO);
+  const repo = repoLabelFromEnv();
   return {
     projectId,
-    ...(repo ? { githubRepo: `${repo.owner}/${repo.repo}` } : {}),
+    ...(repo ? { githubRepo: repo } : {}),
     baseBranch: process.env.GITHUB_BASE_BRANCH?.trim() || "main",
   };
 }
@@ -87,7 +101,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       );
     }
 
-    const prompt = buildHandoffPrompt(
+    const prompt = await generateHandoffPrompt(
       {
         id: task.id,
         title: task.title,
@@ -98,6 +112,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         whyRisky: detail?.whyRisky,
         whatCouldGoWrong: detail?.whatCouldGoWrong,
         recommendedAction: detail?.recommendedAction,
+        description: detail?.description,
+        acceptanceCriteria: detail?.acceptanceCriteria,
         blastRadius: detail?.blastRadius,
         potentialConsequences: detail?.potentialConsequences,
         riskDimensions: detail?.riskDimensions,
@@ -111,6 +127,18 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
     return NextResponse.json({ prompt, format: "markdown", tier: task.riskLevel, ready: true });
   } catch (error) {
+    if (error instanceof AiNotConfiguredError) {
+      return NextResponse.json(
+        { error: "AI is not configured", code: error.code, detail: error.message },
+        { status: error.status },
+      );
+    }
+    if (error instanceof AiUpstreamError) {
+      return NextResponse.json(
+        { error: "AI provider request failed", code: error.code, detail: error.message },
+        { status: error.status },
+      );
+    }
     return internalErrorResponse("handoff prompt", error);
   }
 }

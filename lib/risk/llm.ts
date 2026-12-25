@@ -1,17 +1,20 @@
 // Requirement decomposition — turns a natural-language prompt into atomic
 // components with 5 risk dimensions.
 //
-// Two paths, both producing the same zod-validated shape:
-//   1. LLM (when OPENAI_API_KEY is set) — real decomposition via OpenAI's
-//      structured JSON output. Any failure falls back deterministically.
-//   2. Fallback (default / offline) — deterministic keyword heuristic. Always
-//      works, is fully unit-testable, and is clearly marked "fallback".
+// Finalization contract (see lib/ai/provider.ts):
+//   * Production/dev: a REAL LLM call is required (OpenAI by default,
+//     Anthropic via AI_PROVIDER). Without a configured key this throws
+//     AiNotConfiguredError (503 AI_NOT_CONFIGURED) — there is no silent
+//     heuristic fallback any more.
+//   * Tests only: when ALLOW_MOCK_AI=true AND NODE_ENV=test, a deterministic
+//     keyword-template mock produces the same shape (source: "mock").
 //
-// The LLM only *decomposes* and fills dimensions — the weighted score and all
-// policy overrides are computed deterministically downstream (policyEngine),
-// never handed to the model.
+// The LLM only *decomposes* and fills dimensions/description/acceptance
+// criteria — the weighted score and all policy overrides are computed
+// deterministically downstream (policyEngine), never handed to the model.
 
 import { z } from "zod";
+import { aiChatText, isMockAiEnabled } from "../ai/provider";
 import type { DecomposedComponent, RiskDimensions } from "./types";
 
 // ── Stable ids ──────────────────────────────────────────────────────────────
@@ -26,7 +29,7 @@ function stableId(prompt: string, title: string): string {
   return `c-${(h >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-// ── LLM decomposition (optional, best-effort) ───────────────────────────────
+// ── LLM decomposition (required in dev/prod) ────────────────────────────────
 
 const LLM_COMPONENT_SCHEMA = z.object({
   title: z.string().min(1).max(200),
@@ -39,9 +42,11 @@ const LLM_COMPONENT_SCHEMA = z.object({
     infraSchemaMutation: z.number().min(0).max(100),
     externalApiBlastRadius: z.number().min(0).max(100),
   }),
+  description: z.string().min(1).max(4000),
   whyRisky: z.string().min(1).max(2000),
   whatCouldGoWrong: z.string().min(1).max(2000),
   recommendedAction: z.string().min(1).max(2000),
+  acceptanceCriteria: z.array(z.string().min(1).max(500)).min(1).max(12),
 });
 
 const LLM_RESPONSE_SCHEMA = z.object({
@@ -50,54 +55,29 @@ const LLM_RESPONSE_SCHEMA = z.object({
 
 const SYSTEM_PROMPT = `You are the requirement decomposition engine for a risk-aware AI development system.
 Given a natural-language prompt, decompose it into 1–12 atomic engineering components.
-For each component: provide title, domain, affectedLayers, riskDimensions (0–100 each), whyRisky, whatCouldGoWrong, recommendedAction.
+For each component: provide title, domain, affectedLayers, riskDimensions (0–100 each), description (what this component is and does, in prose), whyRisky, whatCouldGoWrong, recommendedAction, and acceptanceCriteria (concrete, testable criteria a coding agent must satisfy).
 IMPORTANT: do NOT assign risk scores, tiers, or scores — scores are computed deterministically after you return.
 Respond with ONLY a JSON object: { "components": [ ... ] }. No prose, no markdown fences.`;
 
-async function decomposeViaLLM(prompt: string): Promise<DecomposedComponent[]> {
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  const model = process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
-  if (!apiKey) throw new Error("OPENAI_API_KEY not set");
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60_000);
-  let res: Response;
-  try {
-    res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        response_format: { type: "json_object" },
-        temperature: 0.2,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: prompt },
-        ],
-      }),
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (!res.ok) throw new Error(`OpenAI request failed: HTTP ${res.status}`);
-
-  interface ChatResponse {
-    choices?: Array<{ message?: { content?: string } }>;
-  }
-  const data = (await res.json()) as ChatResponse;
-  const content: string | undefined = data?.choices?.[0]?.message?.content;
-  if (!content) throw new Error("OpenAI returned no message content");
-
+async function decomposeViaLLM(
+  prompt: string,
+  options: { env?: Record<string, string | undefined>; fetchFn?: typeof fetch } = {},
+): Promise<DecomposedComponent[]> {
+  const content = await aiChatText({
+    system: SYSTEM_PROMPT,
+    user: prompt,
+    jsonMode: true,
+    maxTokens: 4096,
+    env: options.env,
+    fetchFn: options.fetchFn,
+  });
   const parsed = LLM_RESPONSE_SCHEMA.parse(JSON.parse(content));
   return parsed.components.map((c) => ({ ...c, id: stableId(prompt, c.title) }));
 }
 
-// ── Deterministic fallback decomposition ────────────────────────────────────
+// ── Deterministic TEST-ONLY mock decomposition ──────────────────────────────
+// Honoured only when ALLOW_MOCK_AI=true AND NODE_ENV=test (lib/ai/provider.ts).
+// Never reachable in dev/production.
 
 interface HeuristicTemplate {
   id: string;
@@ -268,7 +248,7 @@ const TEMPLATES: HeuristicTemplate[] = [
   },
 ];
 
-function decomposeHeuristic(prompt: string): DecomposedComponent[] {
+function decomposeMock(prompt: string): DecomposedComponent[] {
   const seen = new Set<string>();
   const components: DecomposedComponent[] = [];
 
@@ -286,6 +266,12 @@ function decomposeHeuristic(prompt: string): DecomposedComponent[] {
       whyRisky: t.whyRisky,
       whatCouldGoWrong: t.whatCouldGoWrong,
       recommendedAction: t.recommendedAction,
+      description: `${t.title}: ${t.recommendedAction}`,
+      acceptanceCriteria: [
+        t.recommendedAction,
+        "Automated tests cover this component and pass in CI.",
+        "No secrets, credentials, or tokens are committed or logged.",
+      ],
     });
   }
 
@@ -300,6 +286,11 @@ function decomposeHeuristic(prompt: string): DecomposedComponent[] {
       whyRisky: core.whyRisky,
       whatCouldGoWrong: core.whatCouldGoWrong,
       recommendedAction: core.recommendedAction,
+      description: `${core.title}: ${core.recommendedAction}`,
+      acceptanceCriteria: [
+        core.recommendedAction,
+        "Automated tests cover this component and pass in CI.",
+      ],
     });
   }
 
@@ -309,21 +300,32 @@ function decomposeHeuristic(prompt: string): DecomposedComponent[] {
 // ── Public entry point ──────────────────────────────────────────────────────
 
 export interface DecomposeOptions {
-  /** Force the deterministic fallback even when OPENAI_API_KEY is set (tests, offline). */
-  forceFallback?: boolean;
+  env?: Record<string, string | undefined>;
+  /** Injectable fetch for tests that exercise the real LLM path. */
+  fetchFn?: typeof fetch;
 }
 
+/**
+ * Decomposes a prompt into risk components.
+ *
+ * - Test mock (ALLOW_MOCK_AI=true AND NODE_ENV=test): deterministic templates,
+ *   `source: "mock"`.
+ * - Otherwise: a real LLM call through the configured provider. Throws
+ *   AiNotConfiguredError (503 AI_NOT_CONFIGURED) when no key is configured and
+ *   AiUpstreamError (502) when the provider call fails — never a silent
+ *   heuristic fallback.
+ *
+ * Ids are deterministic: stableId(prompt, title) — the persistence layer
+ * suffixes them per request (see analyzeEndpoint.withPersistedIds).
+ */
 export async function decomposePrompt(
   prompt: string,
   options: DecomposeOptions = {},
-): Promise<{ components: DecomposedComponent[]; source: "llm" | "fallback" }> {
-  if (!options.forceFallback && process.env.OPENAI_API_KEY?.trim()) {
-    try {
-      const components = await decomposeViaLLM(prompt);
-      if (components.length > 0) return { components, source: "llm" };
-    } catch {
-      // Fall through to the deterministic fallback — documented, tested.
-    }
+): Promise<{ components: DecomposedComponent[]; source: "llm" | "mock" }> {
+  const env = options.env ?? process.env;
+  if (isMockAiEnabled(env)) {
+    return { components: decomposeMock(prompt), source: "mock" };
   }
-  return { components: decomposeHeuristic(prompt), source: "fallback" };
+  const components = await decomposeViaLLM(prompt, { env, fetchFn: options.fetchFn });
+  return { components, source: "llm" };
 }

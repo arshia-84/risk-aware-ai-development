@@ -1,6 +1,6 @@
 # Local one-command dev stack for the Risk-Aware AI Development MVP.
 # Usage: docker compose up -d   (then: npm run prisma:migrate && npm run prisma:seed)
-# Full app+worker stack (Phase 5): docker compose --profile full up --build -d
+# Full app stack: docker compose --profile full up --build -d
 services:
   postgres:
     image: postgres:16
@@ -37,9 +37,12 @@ services:
       retries: 5
       start_period: 5s
 
-  # Full-stack services (Phase 5) — opt-in via the `full` profile so the
+  # Full-stack service — opt-in via the `full` profile so the
   # default `docker compose up -d` keeps starting only Postgres + Redis
   # (the web app then runs on the host with `npm run dev`).
+  # The BullMQ worker service was removed in finalization together with
+  # the code-generation pipeline; Redis now only backs the optional
+  # shared rate-limit counter store.
   app:
     profiles: ["full"]
     build:
@@ -51,35 +54,13 @@ services:
       PORT: "3000"
       DATABASE_URL: "postgresql://raad:raad@postgres:5432/raad?schema=public"
       REDIS_URL: "redis://redis:6379"
-      # Shared Redis-backed rate limiting across app/worker instances:
+      # Shared Redis-backed rate limiting across app instances:
       RATE_LIMIT_STORE: "redis"
       RATE_LIMIT_TRUST_PROXY_HEADERS: "true"
-      # Sandbox defaults for local full-stack runs; tighten for real deploys
-      # (see DEPLOYMENT.md). Header-trust stays OFF here on purpose: the
-      # app fails closed (501) until NextAuth sessions are wired.
-      GOVERNANCE_ENQUEUE: "auto"
-      SANDBOX_MODE: "auto"
-      SEMGREP_ENABLED: "true"
+      # Set your real AI key + public domain for production runs
+      # (see .env.example): OPENAI_API_KEY, NEXT_PUBLIC_APP_URL, NEXTAUTH_URL.
     ports:
       - "3000:3000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  worker:
-    profiles: ["full"]
-    build:
-      context: .
-      target: worker
-    restart: unless-stopped
-    environment:
-      NODE_ENV: production
-      DATABASE_URL: "postgresql://raad:raad@postgres:5432/raad?schema=public"
-      REDIS_URL: "redis://redis:6379"
-      SANDBOX_MODE: "auto"
-      SEMGREP_ENABLED: "true"
     depends_on:
       postgres:
         condition: service_healthy

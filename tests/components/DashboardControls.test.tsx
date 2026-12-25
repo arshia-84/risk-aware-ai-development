@@ -95,7 +95,7 @@ describe("NewAnalysisForm", () => {
         prompt: body.prompt,
         projectId: "proj-new-1",
         persisted: "local-registry",
-        source: "fallback",
+        source: "mock",
         components: [
           {
             id: "docs-page",
@@ -141,7 +141,7 @@ describe("NewAnalysisForm", () => {
         prompt: "x",
         projectId: "proj-redirect",
         persisted: "database",
-        source: "fallback",
+        source: "mock",
         components: [],
         overallRiskScore: 0,
         riskTier: "LOW",

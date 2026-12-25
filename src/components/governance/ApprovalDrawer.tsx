@@ -267,15 +267,13 @@ export function ApprovalDrawer({
     selectedMitigations.length > 0 &&
     rationale.trim().length >= MIN_RATIONALE_CHARS &&
     !submitting &&
-    task?.status !== "REJECTED" &&
-    task?.status !== "COMPLETED";
+    task?.status !== "REJECTED";
 
   const canReject =
     Boolean(task) &&
     rationale.trim().length >= MIN_RATIONALE_CHARS &&
     !submitting &&
-    task?.status !== "REJECTED" &&
-    task?.status !== "COMPLETED";
+    task?.status !== "REJECTED";
 
   return (
     <AnimatePresence>

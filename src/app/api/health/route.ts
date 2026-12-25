@@ -14,9 +14,9 @@
 // `checks.redis: "error"`. See DEPLOYMENT.md (Monitoring).
 
 import { NextResponse } from "next/server";
+import { getAiStatus } from "@lib/ai/provider";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
 import { getRateLimitConfig } from "@lib/security/rateLimit";
-import { getVcsConfigStatus } from "@lib/vcs/github";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -69,7 +69,7 @@ export async function GET() {
   const env = process.env;
   const runtimeInfo = (await getGovernanceRuntime()).info();
   const rateLimit = getRateLimitConfig(env);
-  const vcs = getVcsConfigStatus(env);
+  const ai = getAiStatus(env);
 
   const redisUrl = env.REDIS_URL?.trim();
   const redis: RedisHealth = redisUrl ? await pingRedis(redisUrl) : "not_configured";
@@ -77,7 +77,10 @@ export async function GET() {
   const database: "ok" | "fallback" | "not_configured" =
     runtimeInfo.mode === "prisma" ? "ok" : env.DATABASE_URL?.trim() ? "fallback" : "not_configured";
 
-  const degraded = database !== "ok" || redis === "error";
+  // Without a real AI key, analyze/handoff fail loudly (503) — surface that
+  // as degraded instead of reporting a healthy-but-unusable deployment.
+  // The test-only mock does not count as configured.
+  const degraded = database !== "ok" || redis === "error" || !ai.configured;
 
   return NextResponse.json(
     {
@@ -100,8 +103,12 @@ export async function GET() {
           store: rateLimit.store,
           trustProxyHeaders: rateLimit.trustProxyHeaders,
         },
-        vcs: { githubConfigured: vcs.githubConfigured },
-        sandbox: { mode: (env.SANDBOX_MODE ?? "auto").trim() || "auto" },
+        ai: {
+          configured: ai.configured,
+          provider: ai.provider,
+          model: ai.model,
+          mockEnabled: ai.mockEnabled,
+        },
       },
     },
     { status: 200, headers: { "Cache-Control": "no-store" } },

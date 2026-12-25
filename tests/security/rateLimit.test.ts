@@ -152,7 +152,7 @@ describe("redis store fallback", () => {
   it("falls back to memory when store=redis but REDIS_URL is unset", async () => {
     process.env.RATE_LIMIT_STORE = "redis";
     delete process.env.REDIS_URL;
-    const r = await checkRateLimit(req(), "vcs");
+    const r = await checkRateLimit(req(), "tasks");
     expect(r.allowed).toBe(true);
     expect(r.store).toBe("redis-fallback-memory");
   });

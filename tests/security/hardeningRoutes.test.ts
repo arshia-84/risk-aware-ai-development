@@ -1,5 +1,5 @@
 // Phase 5 hardening, exercised through the real route handlers:
-//   * Zod validation on POST /api/tasks/[id]/execute (400 INVALID_INPUT)
+//   * Zod validation on POST /api/tasks/[id]/approve (400 INVALID_INPUT)
 //   * rate limiting -> 429 RATE_LIMITED on analyze + tasks routes
 //   * GET /api/health shape + no secret leakage
 //   * audit-ledger tamper detection through GET /api/projects/[id]/audit
@@ -14,7 +14,6 @@ import { POST as analyzePost } from "@/app/api/projects/analyze/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import { GET as auditGet } from "@/app/api/projects/[id]/audit/route";
 import { POST as approvePost } from "@/app/api/tasks/[id]/approve/route";
-import { POST as executePost } from "@/app/api/tasks/[id]/execute/route";
 import { FileAuditLedgerStore } from "@lib/audit/store";
 import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
 import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
@@ -29,12 +28,12 @@ const ENV_KEYS = [
   "RATE_LIMIT_TASKS_PER_MINUTE",
   "RATE_LIMIT_TRUST_PROXY_HEADERS",
   "RATE_LIMIT_ENABLED",
-  "GITHUB_TOKEN",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "AI_PROVIDER",
   "REDIS_URL",
   "DATABASE_URL",
   "GOVERNANCE_AUDIT_STORE",
-  "SANDBOX_MODE",
-  "SEMGREP_ENABLED",
 ] as const;
 
 let auditDir: string;
@@ -77,8 +76,6 @@ beforeEach(async () => {
     savedEnv[k] = process.env[k];
     delete process.env[k];
   }
-  process.env.SANDBOX_MODE = "offline";
-  process.env.SEMGREP_ENABLED = "false";
   await resetRateLimitsForTests();
   auditDir = await mkdtemp(path.join(tmpdir(), "raad-p5-hardening-"));
   ledgerPath = path.join(auditDir, "audit-ledger.json");
@@ -97,34 +94,40 @@ afterEach(async () => {
   await rm(auditDir, { recursive: true, force: true });
 });
 
-describe("POST /api/tasks/[id]/execute — Zod validation", () => {
-  it("rejects invalid field types/enums with 400 INVALID_INPUT", async () => {
-    const res = await executePost(
-      jsonRequest("http://localhost/api/tasks/task-x/execute", { riskTier: "CRITICAL", riskScore: "high" }),
+describe("POST /api/tasks/[id]/approve — Zod validation", () => {
+  // The approve route shares the tasks validation contract (400 INVALID_INPUT /
+  // 400 INVALID_JSON) previously exercised through the removed execute route.
+  const headers = { "x-actor-email": "reviewer@example.com", "x-actor-role": "security_reviewer" };
+
+  it("rejects invalid field types with 400 and Zod issues", async () => {
+    const res = await approvePost(
+      jsonRequest("http://localhost/api/tasks/task-x/approve", { rationale: 42, selectedMitigations: "nope" }, headers),
       { params: Promise.resolve({ id: "task-x" }) },
     );
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { error: string; code: string; issues: string[] };
-    expect(body.code).toBe("INVALID_INPUT");
+    const body = (await res.json()) as { error: string; issues: string[] };
+    expect(body.error).toBe("Invalid request");
     expect(body.issues.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("rejects malformed JSON with 400 INVALID_JSON", async () => {
-    const bad = new NextRequest("http://localhost/api/tasks/task-x/execute", {
+  it("rejects malformed JSON with 400 Invalid JSON body", async () => {
+    const bad = new NextRequest("http://localhost/api/tasks/task-x/approve", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...headers },
       body: "{not json",
     });
-    const res = await executePost(bad, { params: Promise.resolve({ id: "task-x" }) });
+    const res = await approvePost(bad, { params: Promise.resolve({ id: "task-x" }) });
     expect(res.status).toBe(400);
-    expect(((await res.json()) as { code: string }).code).toBe("INVALID_JSON");
+    expect(((await res.json()) as { error: string }).error).toBe("Invalid JSON body");
   });
 
-  it("rejects oversized baseFiles with 400", async () => {
-    const res = await executePost(
-      jsonRequest("http://localhost/api/tasks/task-x/execute", {
-        baseFiles: { "src/a.ts": "x".repeat(300_000) },
-      }),
+  it("rejects an over-long rationale with 400", async () => {
+    const res = await approvePost(
+      jsonRequest(
+        "http://localhost/api/tasks/task-x/approve",
+        { rationale: "x".repeat(20_001), selectedMitigations: ["Verify raw-body webhook HMAC signatures"] },
+        headers,
+      ),
       { params: Promise.resolve({ id: "task-x" }) },
     );
     expect(res.status).toBe(400);
@@ -175,7 +178,9 @@ describe("rate limiting -> 429 RATE_LIMITED", () => {
 
 describe("GET /api/health", () => {
   it("reports liveness + dependency checks without leaking secrets", async () => {
-    process.env.GITHUB_TOKEN = "super-secret-token-value-for-test";
+    process.env.OPENAI_API_KEY = "super-secret-token-value-for-test";
+    process.env.AI_PROVIDER = "openai";
+    delete process.env.ANTHROPIC_API_KEY;
     const res = await healthGet();
     expect(res.status).toBe(200);
     const text = await res.text();
@@ -187,7 +192,7 @@ describe("GET /api/health", () => {
         persistence: { mode: string; ledgerKind: string };
         redis: string;
         database: string;
-        vcs: { githubConfigured: boolean };
+        ai: { configured: boolean; provider: string; model: string };
         rateLimit: { store: string };
       };
     };
@@ -196,7 +201,8 @@ describe("GET /api/health", () => {
     expect(body.checks.persistence.mode).toBe("local-file");
     expect(body.checks.persistence.ledgerKind).toBe("file");
     expect(body.checks.redis).toBe("not_configured");
-    expect(body.checks.vcs.githubConfigured).toBe(true);
+    expect(body.checks.ai.configured).toBe(true);
+    expect(body.checks.ai.provider).toBe("openai");
     expect(body.checks.rateLimit.store).toBe("memory");
   });
 });
@@ -253,7 +259,9 @@ describe("security headers (next.config)", () => {
     expect(csp).toContain("default-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("object-src 'none'");
-    // Monaco's loader host is explicitly allowed (not a wholesale https:).
-    expect(csp).toContain("https://cdn.jsdelivr.net");
+    // No third-party script hosts: the Monaco CDN allowance was removed in
+    // finalization together with the editor itself.
+    expect(csp).not.toContain("jsdelivr");
+    expect(csp).not.toContain("https://");
   });
 });

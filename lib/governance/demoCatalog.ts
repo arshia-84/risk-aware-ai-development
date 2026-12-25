@@ -47,6 +47,9 @@ export interface StoredTaskDetail extends GovernanceTask {
   riskDimensions?: RiskDimensions;
   recommendedAction?: string;
   potentialConsequences?: string[];
+  /** LLM-authored description / acceptance criteria from decomposition. */
+  description?: string;
+  acceptanceCriteria?: string[];
 }
 
 export const DEMO_TASKS: readonly StoredTaskDetail[] = [

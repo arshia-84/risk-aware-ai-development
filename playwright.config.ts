@@ -10,9 +10,11 @@
 //     download is blocked and the identical flow is covered by the `api`
 //     project plus `tests/e2e/fullFlow.test.ts` (in-process route handlers).
 //
-// The web server is a production build (`next build && next start`) with a
-// deterministic, credential-free environment: in-memory audit ledger,
-// offline sandbox, no OpenAI/GitHub credentials, queue side effects off.
+// The web server runs `next dev` with NODE_ENV=test + ALLOW_MOCK_AI=true so
+// the deterministic test-only mock LLM is active (finalization requires a
+// real AI key in production; the mock gate is honoured only under
+// NODE_ENV=test, which a production `next start` can never satisfy).
+// Environment: in-memory audit ledger, no provider credentials.
 // Phase 6: identity is a real Auth.js session (no header shim). The API and UI
 // specs sign in with the seeded accounts, so the database must be migrated and
 // seeded first (see PHASE_6_NOTES.md). Rate limiting trusts `x-forwarded-for`
@@ -35,24 +37,21 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    // Production standalone bundle — the same layout the Dockerfile ships
-    // (static assets copied next to the traced server files).
-    command: `npm run build && cp -R .next/static .next/standalone/.next/static && node .next/standalone/server.js`,
+    // Dev server in test mode (see header comment): NODE_ENV=test unlocks
+    // the test-only mock AI; routes compile on first hit, hence the timeout.
+    command: `npx next dev -p ${PORT}`,
     url: `${baseURL}/api/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 300_000,
     env: {
       PORT: String(PORT),
-      NODE_ENV: "production",
+      NODE_ENV: "test",
+      ALLOW_MOCK_AI: "true",
       GOVERNANCE_AUDIT_STORE: "memory",
       DATABASE_URL: process.env.DATABASE_URL ?? "postgresql://raad:raad@localhost:5432/raad?schema=public",
       NEXTAUTH_URL: baseURL,
       NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET ?? "e2e-only-secret-not-for-production-0123456789",
-      GOVERNANCE_ENQUEUE: "false",
-      SANDBOX_MODE: "offline",
-      SEMGREP_ENABLED: "false",
       OPENAI_API_KEY: "",
-      GITHUB_TOKEN: "",
       RATE_LIMIT_STORE: "memory",
       RATE_LIMIT_TRUST_PROXY_HEADERS: "true",
     },

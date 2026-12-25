@@ -170,3 +170,23 @@ describe("handoff ledger lookups use the real ledger", () => {
     expect(response.status).toBe(409);
   });
 });
+
+describe("GET /api/tasks/[id]/handoff — AI configuration (finalization)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("returns 503 AI_NOT_CONFIGURED when no AI key is set and the test mock is off", async () => {
+    vi.stubEnv("ALLOW_MOCK_AI", "false");
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubEnv("AI_PROVIDER", "openai");
+    setGovernanceRuntime({ ...createTestRuntime({ tasks: tierRepository() }), ledger: runtime.ledger, sideEffects: stubSideEffects() });
+
+    const res = await handoffRoute(handoffRequest("docs-page"), taskParams("docs-page"));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { code: string; error: string };
+    expect(body.code).toBe("AI_NOT_CONFIGURED");
+    expect(body.error).toMatch(/not configured/i);
+  });
+});

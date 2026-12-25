@@ -1,26 +1,22 @@
 import type { NextConfig } from "next";
 
-// Security headers (Phase 5 hardening).
+// Security headers (Phase 5 hardening; CSP tightened in finalization after
+// the Monaco editor was removed — no third-party script hosts remain).
 //
 // CSP notes:
-//   * `script-src 'unsafe-inline' 'unsafe-eval'` is required by Next.js
-//     inline bootstrap scripts and by Monaco's worker bootstrap;
-//   * Monaco (`@monaco-editor/react`) loads its editor bundle + workers
-//     from cdn.jsdelivr.net by default, hence that host in script/connect/
-//     worker sources. If Monaco cannot load, the UI falls back to a local
-//     read-only viewer (see src/components/editor/CodeDiff.tsx) — the CSP
-//     deliberately does not open `https:` wholesale.
+//   * `script-src 'unsafe-inline'` is required by Next.js inline bootstrap
+//     scripts without nonces;
 //   * `frame-ancestors 'none'` + `X-Frame-Options: DENY` prevent clickjacking.
 // Tighten further (nonces) only with a custom server/proxy in front; do not
 // remove `object-src 'none'` / `base-uri 'self'`.
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net",
+  "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' ws: wss: https://cdn.jsdelivr.net",
-  "worker-src 'self' blob: https://cdn.jsdelivr.net",
+  "connect-src 'self' ws: wss:",
+  "worker-src 'self' blob:",
   "child-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -43,26 +39,8 @@ const nextConfig: NextConfig = {
   // Vercel ignores this setting; it does not affect `next dev`.
   output: "standalone",
   // Server-only packages are loaded with Node's resolver instead of being
-  // bundled. Required from Phase 3 on: the approval routes import the BullMQ
-  // queue (best-effort enqueue) and Prisma, and bullmq ships optional
-  // `@valkey/valkey-glide` imports that webpack tries to resolve.
-  serverExternalPackages: [
-    "bullmq",
-    "ioredis",
-    "@prisma/client",
-    "web-tree-sitter",
-    "tree-sitter-typescript",
-  ],
-  // Phase 5: the Tree-sitter WASM grammars are loaded from disk at runtime
-  // (lib/sandbox/staticCheck.ts) and are not import-traced, so include them
-  // explicitly in the standalone bundle. Without this the Docker/serverless
-  // runtime reports Tree-sitter ERROR instead of running offline checks.
-  outputFileTracingIncludes: {
-    "/*": [
-      "./node_modules/tree-sitter-typescript/*.wasm",
-      "./node_modules/web-tree-sitter/*.wasm",
-    ],
-  },
+  // bundled (Prisma's engine loading and ioredis work best unbundled).
+  serverExternalPackages: ["ioredis", "@prisma/client"],
   async headers() {
     return [
       {

@@ -26,6 +26,10 @@ export interface DecomposedComponent {
   whyRisky: string;
   whatCouldGoWrong: string;
   recommendedAction: string;
+  /** LLM-authored description of the component (feeds the handoff prompt). */
+  description?: string;
+  /** LLM-authored acceptance criteria (feeds the handoff prompt). */
+  acceptanceCriteria?: string[];
 }
 
 export type ComponentCategory =
@@ -65,7 +69,8 @@ export interface AnalysisResult {
   prompt: string;
   projectId?: string;
   persisted?: "database" | "local-registry" | "none";
-  source: "llm" | "fallback";
+  /** "llm" in dev/prod; "mock" only under the test-only ALLOW_MOCK_AI gate. */
+  source: "llm" | "mock";
   components: AnalyzedComponent[];
   overallRiskScore: number;
   riskTier: RiskLevel;

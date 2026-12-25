@@ -3,19 +3,18 @@
 > **“Let AI Build. Let Risk Decide.”**
 
 A production-minded MVP where an AI agent's autonomy scales inversely with the
-risk of each engineering task: **LOW** risk → full auto-build, **MEDIUM** →
-assisted (peer review), **HIGH** → human-gated approval before any code is
-generated or deployed.
+risk of each engineering task: **LOW** risk → handoff prompt released
+immediately, **MEDIUM** → peer review before merge, **HIGH** → human-gated
+approval before its handoff prompt is released.
 
-Phases 0–4 delivered the scaffold, deterministic Risk Engine, autonomy
-pipeline, RBAC approval gate with hash-chained audit ledger, SSE analysis,
-Monaco diff viewer, approval/audit drawers, Octokit VCS policy, and UI polish.
-**Phase 5 (this change) hardens and packages it for launch**: Playwright
-end-to-end tests, API rate limiting + consistent Zod/error contracts,
-security headers/CSP, a health endpoint, a baseline Prisma migration,
-Dockerfile/compose deployment, and honest documentation of every remaining
-fallback. See `PHASE_5_NOTES.md` for the verification matrix and launch
-checklist, and `DEPLOYMENT.md` for operating the system.
+**The product outputs governance-signed handoff prompts, not code.** An LLM
+decomposes requirements into risk-scored tasks (deterministic policy overrides
+then pin payments/auth/RBAC-shaped work HIGH regardless of model scores), a
+security reviewer approves HIGH tasks through an RBAC gate recorded in a
+hash-chained audit ledger, and each released task yields a Markdown handoff
+prompt to paste into your own coding agent. See `FINALIZATION_NOTES.md` for
+the finalization pass (domain configuration, prompt-only output, required AI
+API key) and `DEPLOYMENT.md` for operating the system.
 
 ## Spec files (source of truth — do not edit)
 
@@ -27,93 +26,110 @@ checklist, and `DEPLOYMENT.md` for operating the system.
 - `05_FRONTEND_DASHBOARD_AND_LIVE_TELEMETRY.md`
 - `06_DEPLOYMENT_AND_LAUNCH_CHECKLIST.md`
 
-Phase notes: `PHASE_0_NOTES.md` … `PHASE_5_NOTES.md` in the repo root.
+Phase notes: `PHASE_0_NOTES.md` … `PHASE_7_NOTES.md` + `FINALIZATION_NOTES.md` in the repo root.
 
 ## Architecture overview
 
 ```
-Browser UI (Next.js/React, Monaco diff viewer, approval + audit drawers)
-   │  POST /api/projects/analyze (+ /stream SSE)        lib/risk/*      Risk Engine
-   │  POST /api/tasks/[id]/approve|reject|execute       lib/auth/*      RBAC + actor shim
+Browser UI (Next.js/React, approval + audit drawers, handoff prompt section)
+   │  POST /api/projects/analyze (+ /stream SSE)        lib/risk/*      Risk Engine (LLM decomposition)
+   │  POST /api/tasks/[id]/approve|reject               lib/auth/*      RBAC + session actors
+   │  GET  /api/tasks/[id]/handoff                      lib/ai/*        LLM-written signed prompt
    │  GET  /api/projects/[id]/audit                     lib/audit/*     SHA-256 hash chain
-   │  GET  /api/vcs/status · POST /api/vcs/pull-request lib/vcs/*       Octokit policy
-   │  GET  /api/health · rate limiting · Zod contracts  lib/security/*  Phase 5 hardening
+   │  GET  /api/health · rate limiting · Zod contracts  lib/security/*  hardening
    ▼
 Governance runtime (lib/governance/runtime.ts)
    ├─ Prisma/PostgreSQL when DATABASE_URL is reachable  (production)
    └─ documented local fallback: JSON-file (or in-memory) audit ledger
-        + analyzed-task registry (sandbox/demo mode)
-   ▼  on approval (best-effort, never fails the decision)
-BullMQ development queue (Redis) ──▶ Worker (src/workers/devWorker.ts)
-   codegen → Tree-sitter/Semgrep static checks → Docker sandbox tests
-   (each step reports PASS / FAIL / SKIPPED / ERROR honestly)
+        + analyzed-task registry (local mode)
+   ▼  the only output artifact, per task
+Governance-signed handoff prompt (Markdown) ──▶ paste into your coding agent
+   (Claude Code, Cursor, Copilot, Aider)
 ```
 
 Key invariants (all server-side, never client-trusted):
 
-- **HIGH tasks cannot execute or open PRs** until a `security_reviewer`/`admin`
-  approval exists in the append-only audit ledger (409 otherwise).
+- **HIGH handoff prompts stay locked** until a `security_reviewer`/`admin`
+  approval exists in the append-only audit ledger (409 otherwise). LOW/MEDIUM
+  prompts release immediately (MEDIUM carries a peer-review-before-merge note).
 - **Approvals require ≥1 acknowledged recommended mitigation + a rationale**,
-  recorded verbatim in the hash-chained ledger (`prevHash`/`entryHash`).
-- **VCS policy by tier**: LOW → ready PR, MEDIUM → draft PR (peer review),
-  HIGH → blocked until approved. PRs are never auto-merged; missing
-  `GITHUB_TOKEN` fails gracefully and explicitly.
-- **Verification never fakes PASS**: no Docker → sandbox tests `SKIPPED`,
-  no Semgrep → Semgrep `SKIPPED`, Tree-sitter runs offline.
+  recorded verbatim in the hash-chained ledger (`prevHash`/`entryHash`) and
+  embedded in the released prompt.
+- **Deterministic policy overrides run AFTER the LLM**: any component touching
+  payments, auth tokens/sessions, RBAC, billing/Stripe, OAuth, JWT, or
+  encryption is pinned HIGH (min score 80) no matter what dimensions the model
+  returned. Task ids are deterministic (`stableId(prompt, title)`).
+- **A real AI API key is required**: OpenAI by default (`OPENAI_API_KEY`,
+  `OPENAI_MODEL`), Anthropic optionally (`AI_PROVIDER=anthropic`,
+  `ANTHROPIC_API_KEY`). Without a key, analyze and handoff fail loudly with
+  `503 AI_NOT_CONFIGURED` — there is no silent mock/heuristic fallback outside
+  tests (see below).
 
-### Phase 5 hardening summary
+### Finalization summary
 
+- **Prompt-only output**: the code-generation pipeline (Monaco diff viewer,
+  `/api/tasks/[id]/execute`, BullMQ worker, sandbox static checks, Octokit PR
+  creation) was removed. The handoff prompt is the sole artifact.
+- **Required AI API**: decomposition and handoff text are LLM-generated
+  (OpenAI default, Anthropic optional). No key → `503 AI_NOT_CONFIGURED`
+  (health reports `checks.ai.configured: false` and `degraded`). A
+  deterministic mock exists only under `ALLOW_MOCK_AI=true` **and**
+  `NODE_ENV=test` — used by the test suite, ignored in dev/production.
+- **Domain configuration**: one place — `lib/config/appUrl.ts` (`getAppUrl()`:
+  `NEXT_PUBLIC_APP_URL` → `NEXTAUTH_URL` → `http://localhost:3000`) — drives
+  metadata base URLs, middleware login redirects, and Auth.js host trust.
 - **Rate limiting** (`lib/security/rateLimit.ts`) on analyze, analyze/stream,
-  task mutations, VCS, and audit routes: fixed-window per-IP buckets,
+  task mutations, audit, and auth routes: fixed-window per-IP buckets,
   in-memory by default, Redis-backed via `RATE_LIMIT_STORE=redis` with
-  automatic in-memory fallback (and a loud log line) if Redis is down.
-  Exceeded → `429 { code: "RATE_LIMITED", retryAfterSeconds, … }` + headers.
-- **Zod validation on every route** (including the previously ad-hoc execute
-  route) with a consistent error contract: 400 `INVALID_INPUT/INVALID_JSON`,
-  401 missing actor, 403 RBAC, 404 unknown task, 409 gate conflicts,
-  429 rate limited, 500 `INTERNAL_ERROR`.
+  automatic in-memory fallback if Redis is down. Exceeded →
+  `429 { code: "RATE_LIMITED", retryAfterSeconds, … }` + headers.
+- **Zod validation on every route** with a consistent error contract:
+  400 invalid input/JSON, 401 missing actor, 403 RBAC, 404 unknown task,
+  409 gate conflicts, 429 rate limited, 502 AI upstream failure,
+  503 AI not configured, 500 internal error.
 - **Security headers/CSP** in `next.config.ts` (frame-ancestors `none`,
-  `nosniff`, referrer/permissions policies, HSTS; Monaco's jsdelivr host
-  explicitly allowed, plus an offline fallback viewer if the CDN is blocked).
+  `nosniff`, referrer/permissions policies, HSTS; no third-party script
+  hosts since Monaco was removed).
 - **`GET /api/health`** liveness/readiness probe (no auth, no secrets):
-  reports `ok` only with database-backed governance, otherwise `degraded`
-  with per-dependency checks (database, persistence, redis, rate limit, VCS).
-- **Tree-sitter-in-standalone fix**: WASM grammars are now traced into the
-  standalone bundle (`outputFileTracingIncludes`) and resolved from disk —
-  previously webpack's `createRequire` stub made packaged executions report
-  Tree-sitter `ERROR`. Verified in the Docker layout (cwd = standalone root).
+  reports `ok` only with database-backed governance **and** a configured AI
+  key, otherwise `degraded` with per-dependency checks (database,
+  persistence, redis, rate limit, ai).
 
 ## Quick start
 
-Prerequisites: **Node 20+** (22 recommended). Docker is optional (Postgres/
-Redis/sandbox); the no-Docker fallback below runs fully offline.
+Prerequisites: **Node 20+** (22 recommended), Postgres for production mode,
+and an **AI API key** (OpenAI by default) — analysis and handoff generation
+call the configured LLM and fail with `503 AI_NOT_CONFIGURED` without one.
+Docker is optional; the no-Docker local mode below uses the JSON-file ledger.
 
 ### One-command (Docker for Postgres + Redis)
 
 ```bash
 npm install --legacy-peer-deps   # legacy flag needed: pre-existing jest-dom/vitest peer conflict
-cp .env.example .env             # defaults work for local docker compose
+cp .env.example .env             # fill in OPENAI_API_KEY + your domain (see below)
 docker compose up -d             # Postgres 16 + Redis 7 (healthchecked)
 npm run prisma:migrate           # or: npx prisma migrate deploy
 npm run prisma:seed
 npm run dev                      # http://localhost:3000  (UI at / and /demo)
 ```
 
-Full app+worker in containers instead of host `npm run dev`:
+Full app in a container instead of host `npm run dev`:
 `docker compose --profile full up --build -d` (see `DEPLOYMENT.md`).
 
-### No Docker (deterministic local fallback)
+### No Docker (local file mode)
 
 ```bash
 npm install --legacy-peer-deps
-cp .env.example .env
-npm run dev:local     # file audit ledger + offline sandbox + no queue side effects
+cp .env.example .env             # set OPENAI_API_KEY (required even locally)
+npm run dev:local     # file audit ledger at .governance/audit-ledger.json
 ```
 
-With no database/Redis the app still runs end-to-end: approvals persist to
-`.governance/audit-ledger.json`, analyzed tasks live in a server-side
-registry, sandbox tests report `SKIPPED`. This is a demo mode, not a
-production data store — `/api/health` will say `degraded`.
+With no database the app still runs end-to-end: approvals persist to
+`.governance/audit-ledger.json` and analyzed tasks live in a server-side
+registry. This is a local mode, not a production data store — `/api/health`
+will say `degraded` until `DATABASE_URL` points at a reachable Postgres.
+Note the AI key is required in local mode too: without one, analyze/handoff
+return `503 AI_NOT_CONFIGURED` (the deterministic mock is test-only).
 
 Try the API. Governance calls need a signed-in session (see `PHASE_6_NOTES.md`).
 The `x-actor-*` headers below work only when `NODE_ENV` is not `production` and
@@ -164,8 +180,13 @@ The approval status is read from the append-only audit ledger, never from the cl
 In the workspace, each selected task shows a Handoff Prompt section with **Copy Prompt**
 and **Download .md** buttons. HIGH tasks show "Approve first" until they are approved.
 
-The earlier Monaco "code" snippet was a placeholder template. It is now labelled
-**Template preview (legacy). Not generated code.** The handoff prompt is the output to use.
+The prompt text is **LLM-generated** from the task's verified facts (tier,
+dimension scores, reasoning, failure modes, approved mitigations, audit
+metadata, acceptance criteria, constraints — plus the "paste into your coding
+agent" footer). The HIGH-risk gate is enforced server-side before any model
+call, and the released markdown is post-checked so the audit ID/hash and
+footer survive even if the model drops them. A deterministic template exists
+only as the test-only mock path.
 
 ## Environment variables
 
@@ -175,16 +196,58 @@ optional marked inline). Summary:
 | Variable | Required in prod | Notes |
 | --- | --- | --- |
 | `DATABASE_URL` | ✅ | Postgres for Prisma. Unreachable → file-ledger fallback (reported). |
-| `REDIS_URL` | ✅ | BullMQ + trusted state + shared rate limits. Unreachable → side effects reported not-queued. |
-| `NEXTAUTH_SECRET`, `NEXTAUTH_URL` | ✅ once authN lands | Installed but **not yet wired** — see Known limitations. |
-| `GITHUB_TOKEN`, `GITHUB_REPO` | Only for live PRs | Unset/placeholder → explicit `GITHUB_TOKEN_MISSING`. `GITHUB_REPO` also feeds the handoff prompt's project context. |
-| `GITHUB_BASE_BRANCH` | Optional | Base branch named in handoff prompts (default `main`). |
-| `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional | Unset/placeholder → deterministic offline fallbacks. |
-| `NEXTAUTH_SECRET` / `NEXTAUTH_URL` | Required in prod | Auth.js sessions (Phase 6). Governance fails closed (501) without the secret. See `PHASE_6_NOTES.md`. |
+| `NEXT_PUBLIC_APP_URL` | ✅ | Your production domain, e.g. `https://app.example.com`. Single source of truth via `lib/config/appUrl.ts` (`getAppUrl()`). |
+| `NEXTAUTH_URL` | ✅ | **Same value as `NEXT_PUBLIC_APP_URL`.** Auth.js builds callback/redirect URLs from it; the app itself prefers `NEXT_PUBLIC_APP_URL`. |
+| `NEXTAUTH_SECRET` | ✅ | Auth.js session signing secret. Governance refuses requests (501) without it in production. See `PHASE_6_NOTES.md`. |
+| `AI_PROVIDER` | Optional | `openai` (default) or `anthropic`. |
+| `OPENAI_API_KEY` | ✅ (openai) | Required for analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`. |
+| `OPENAI_MODEL` | Optional | Default `gpt-4o-mini`. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Only if `AI_PROVIDER=anthropic` | Default model `claude-sonnet-4-5`. |
+| `ALLOW_MOCK_AI` | Must stay unset | Test-only deterministic mock; honoured **only** with `NODE_ENV=test`. Ignored in dev/prod. |
+| `REDIS_URL` + `RATE_LIMIT_STORE=redis` | Optional | Shared rate-limit counters across instances. Unset → per-instance in-memory counters. |
+| `GOVERNANCE_AUDIT_STORE`, `GOVERNANCE_AUDIT_LEDGER_PATH`, `GOVERNANCE_PROJECTS_PATH`, `GOVERNANCE_ANALYZED_TASKS_PATH` | Optional | Local ledger/registry fallbacks (see `PHASE_7_NOTES.md`). |
 | `ALLOW_DEV_IMPERSONATION` | Must stay unset in prod | Dev-only `x-actor-*` fallback; ignored when `NODE_ENV=production`. |
-| `GOVERNANCE_AUDIT_STORE`, `GOVERNANCE_AUDIT_LEDGER_PATH`, `GOVERNANCE_ENQUEUE` | Optional | Fallback ledger + post-approval queue behaviour. |
-| `SANDBOX_MODE`, `SANDBOX_DOCKER_IMAGE`, `SANDBOX_NODE_MODULES`, `SEMGREP_ENABLED` | Optional | Sandbox verification behaviour. |
-| `RATE_LIMIT_*` | Recommended | Store (`memory`/`redis`), per-bucket limits, `RATE_LIMIT_TRUST_PROXY_HEADERS` behind your platform proxy. |
+| `RATE_LIMIT_*` | Recommended | Per-bucket limits, `RATE_LIMIT_TRUST_PROXY_HEADERS` behind your platform proxy. |
+| `GITHUB_BASE_BRANCH`, `GITHUB_REPO` | Optional | Labels named in handoff-prompt project context (defaults: `main`, unset). |
+
+## Configure your domain
+
+Set these two variables to the **same** public origin (no trailing slash):
+
+```bash
+NEXT_PUBLIC_APP_URL="https://app.example.com"
+NEXTAUTH_URL="https://app.example.com"
+```
+
+- `NEXT_PUBLIC_APP_URL` is the app's canonical origin. `lib/config/appUrl.ts`
+  (`getAppUrl()`) reads it first (falling back to `NEXTAUTH_URL`, then
+  `http://localhost:3000`) and it drives the app's own absolute URLs —
+  `metadataBase` in the root layout and the middleware login redirects, so
+  behind a proxy users are sent back to your domain, not the internal host.
+- `NEXTAUTH_URL` is what **Auth.js** uses to build its callback and redirect
+  URLs (sign-in callback, session redirects). If the two disagree, auth
+  callbacks land on the `NEXTAUTH_URL` host while app links use
+  `NEXT_PUBLIC_APP_URL` — keep them identical in production. Either one being
+  set also enables Auth.js host trust (`resolveTrustHost`); with neither set,
+  production rejects unpinned `Host` headers.
+
+## Removed in finalization
+
+The following earlier-phase features were **deleted** (the product outputs
+handoff prompts only — no generated code):
+
+- Monaco diff viewer (`src/components/editor/CodeDiff.tsx`, `@monaco-editor/react`)
+- Code generation service (`lib/ai/codeGenerator.ts`) and the
+  `POST /api/tasks/[id]/execute` route, incl. the autonomy/sandbox/queue
+  pipeline (`lib/autonomy/*`, `lib/sandbox/*`, `lib/queue/*`, `src/workers/*`,
+  BullMQ)
+- GitHub VCS integration (`lib/vcs/github.ts`, `/api/vcs/*` routes, Octokit,
+  "Create PR" buttons, VCS status panels, `GITHUB_TOKEN` requirement)
+- "Simulated"/template-preview UI labels and related tests
+
+Kept intact: the risk engine + deterministic policy overrides, the Human
+Approval Gate (RBAC + hash-chained audit ledger), project persistence, and
+handoff prompts — now LLM-generated.
 
 ## Testing
 
@@ -215,16 +278,15 @@ npm run test:e2e:all     # both projects
 What is covered:
 
 - `e2e/api/full-flow.spec.ts` — analyze → tiers (LOW/MEDIUM/HIGH) → HIGH
-  execute 409 → developer approve 403 → approve without mitigation 400 →
-  approve with mitigation+rationale → audit `chain.verified=true` → execute
-  (sandbox honestly `SKIPPED` offline) → VCS `GITHUB_TOKEN_MISSING`; plus
-  SSE streaming and `/api/health`.
+  handoff 409 → developer approve 403 → approve without mitigation 400 →
+  approve with mitigation+rationale → audit `chain.verified=true` → HIGH
+  handoff released with provenance hash; plus SSE streaming and `/api/health`.
 - `e2e/api/negative-paths.spec.ts` — 403 developer, 409 gate, 400
   no-mitigation, 401 anonymous, 404 unknown task, 400 invalid bodies,
-  429 rate limiting.
+  429 rate limiting, 503 `AI_NOT_CONFIGURED` when the test mock is off.
 - `e2e/ui/full-flow.spec.ts` — the same flow through the browser UI
-  (approval drawer, mitigation checkbox, chain-verified badge, diff viewer,
-  GitHub notice) plus the developer-403 drawer path.
+  (approval drawer, mitigation checkbox, chain-verified badge, handoff
+  prompt preview) plus the developer-403 drawer path.
 - `tests/e2e/fullFlow.test.ts` — the identical flow in-process through the
   real route handlers (runs everywhere via `npm test`, no server/browser —
   useful in restricted sandboxes where the Playwright browser download is
@@ -233,78 +295,81 @@ What is covered:
   `PHASE_5_NOTES.md`).
 
 The Playwright config builds and starts the production standalone server on
-port 3100 with a deterministic credential-free environment (in-memory
-ledger, offline sandbox, rate-limit proxy trust for per-test IPs).
+port 3100 with a deterministic environment (in-memory ledger, test-only mock
+AI via `ALLOW_MOCK_AI=true` + `NODE_ENV=test`, rate-limit proxy trust for
+per-test IPs). The Vitest suite enables the same mock gate in
+`tests/setup/node.ts` and additionally covers the fail-loud path (mock off +
+no key → 503), provider selection (OpenAI/Anthropic), post-LLM HIGH policy
+pinning, and domain-config resolution.
 
 Other scripts: `npm run prisma:generate|validate|migrate|seed`,
-`npm run db:up|db:down`, `npm run worker:dev`,
-`npm run worker:enqueue -- LOW "task prompt"`, `npm run dev:local`.
+`npm run db:up|db:down`, `npm run dev:local`.
 
 ## Deployment
 
-Production topology (Vercel web + managed Postgres/Redis + separate worker,
-or single-host Docker Compose `full` profile), env matrix, monitoring, and
-rollback: see [`DEPLOYMENT.md`](DEPLOYMENT.md). Container images:
-`Dockerfile` targets `runner` (Next standalone, port 3000) and `worker`
-(BullMQ consumer).
+Production topology (Vercel web + managed Postgres, or single-host Docker
+Compose `full` profile), env matrix, monitoring, and rollback: see
+[`DEPLOYMENT.md`](DEPLOYMENT.md). The container image is the Next standalone
+server (`Dockerfile` target `runner`, port 3000); there is no worker process
+any more. Set `NEXT_PUBLIC_APP_URL`/`NEXTAUTH_URL` to your domain and a real
+`OPENAI_API_KEY` (or Anthropic pair) — the app is unhealthy without them.
 
-## Known limitations (Phase 5)
+## Known limitations
 
 - **Authentication is session-based (Phase 6).** Auth.js credentials sign-in,
   route protection, and session actors are in place; see `PHASE_6_NOTES.md`.
-  Email verification, password reset, and session revocation are Phase 7 items.
-- **Database/queue fallbacks are demo-grade.** Without reachable Postgres the
-  audit ledger is a local JSON file (loaded once per process — tampering is
+  Email verification, password reset, and session revocation are future items.
+- **Database fallback is demo-grade.** Without reachable Postgres the audit
+  ledger is a local JSON file (loaded once per process — tampering is
   detected on restart/fresh load, and chain verification runs on every
-  export); without Redis, post-approval jobs are reported not-queued.
-  Live `prisma migrate deploy` + seed and the live Redis/BullMQ worker path
-  still need a first run against real infrastructure (baseline migration is
-  committed at `prisma/migrations/20261224000000_init`; verify with
-  `prisma migrate diff` on first contact — see `PHASE_5_NOTES.md`).
-- **Sandbox/SCA verification is environment-dependent.** Docker sandbox tests
-  and Semgrep run only where Docker/the CLI exist; otherwise they report
-  `SKIPPED` with a reason (Tree-sitter runs offline everywhere). Nothing
-  reports a fabricated PASS.
-- **GitHub PR creation needs a real token + repo.** Without them the API
-  returns explicit `GITHUB_TOKEN_MISSING` / invalid-target responses.
+  export). Live `prisma migrate deploy` + seed still need a first run against
+  real infrastructure (baseline migration is committed at
+  `prisma/migrations/20261224000000_init`; verify with `prisma migrate diff`
+  on first contact — see `PHASE_5_NOTES.md`).
+- **LLM output varies.** Decomposition dimensions and handoff wording come
+  from the model; scores/tiers are then computed deterministically and HIGH
+  policy pins are enforced server-side, but prose quality and dimension
+  estimates are provider-dependent. Provider failures surface as
+  `502 AI_UPSTREAM_FAILED` (no silent fallback, no automatic retry).
 - **Rate limiting is per-instance in memory mode**; use
   `RATE_LIMIT_STORE=redis` for multi-instance deployments, and only enable
   `RATE_LIMIT_TRUST_PROXY_HEADERS` behind a proxy that overwrites
   `x-forwarded-for`.
-- **CSP allows `'unsafe-inline'/'unsafe-eval'`** (Next.js bootstrap + Monaco
-  workers) and Monaco's jsdelivr CDN; tighten with nonce-based CSP behind a
-  proxy when convenient. If the CDN is unreachable the UI falls back to a
-  local read-only diff viewer.
-- In-memory registries (analyzed tasks, execution artifact cache) are
-  single-process; the Prisma-backed paths are the production answer.
+- **CSP allows `'unsafe-inline'` for scripts** (Next.js bootstrap without
+  nonces); tighten with nonce-based CSP behind a proxy when convenient.
+- In-memory registries (analyzed tasks) are single-process; the Prisma-backed
+  paths are the production answer.
 
 ## Project structure
 
 ```
 .
-├─ docker-compose.yml        # Postgres 16 + Redis 7 (+ app/worker under --profile full)
-├─ Dockerfile                # runner (standalone web) + worker targets
+├─ docker-compose.yml        # Postgres 16 + Redis 7 (app under --profile full)
+├─ Dockerfile                # runner (standalone web) target only
 ├─ .env.example              # every variable, required vs optional annotated
 ├─ DEPLOYMENT.md             # topology, env matrix, monitoring, rollback
+├─ FINALIZATION_NOTES.md     # finalization pass: changes, prod env, limitations
 ├─ playwright.config.ts      # E2E: api (HTTP) + ui (browser) projects
 ├─ e2e/                      # Playwright specs (api/, ui/)
 ├─ lib/
-│  ├─ risk/                  # Risk Engine: scoring, policy overrides, SSE analyze
-│  ├─ autonomy/ queue/ sandbox/ ai/   # pipeline, BullMQ, Tree-sitter/Semgrep/Docker checks
-│  ├─ auth/ audit/ governance/       # RBAC, hash chain, approval service, runtime wiring
-│  ├─ ai/handoffPrompt.ts   # governance-signed Handoff Prompt (all tiers)
-│  ├─ vcs/github.ts         # Octokit PR policy (LOW ready / MEDIUM draft / HIGH gated)
-│  └─ security/             # Phase 5: rate limiting, HTTP error contract
+│  ├─ risk/                  # Risk Engine: LLM decomposition, scoring, policy pinning, SSE analyze
+│  ├─ ai/provider.ts         # AI config gate: keys, providers, test-only mock, 503s
+│  ├─ ai/llmHandoff.ts       # LLM-written governance-signed handoff prompts
+│  ├─ ai/handoffPrompt.ts    # deterministic template (test mock path) + gate invariants
+│  ├─ config/appUrl.ts       # getAppUrl(): NEXT_PUBLIC_APP_URL → NEXTAUTH_URL → localhost
+│  ├─ auth/ audit/ governance/       # RBAC/sessions, hash chain, approval service, persistence
+│  └─ security/              # rate limiting, HTTP error contract
 ├─ prisma/                   # schema + baseline migration + seed
-├─ src/app/api/              # analyze(+stream), tasks approve/reject/execute,
-│                            # projects/[id]/audit, tasks/[id]/handoff, vcs/*, health
-├─ src/components/           # workspace UI, Monaco CodeDiff, Approval/Audit drawers
+├─ src/app/api/              # analyze(+stream), tasks approve/reject/handoff,
+│                            # projects/[id]/audit, health
+├─ src/components/           # workspace UI, Approval/Audit drawers, handoff section
 └─ tests/                    # Vitest unit/component/API + security + e2e suites
 ```
 
 ## Status
 
-✅ Phase 0 scaffold · ✅ Phase 1 Risk Engine · ✅ Phase 2 Autonomy Pipeline ·
-✅ Phase 3 Governance (RBAC + hash-chain audit) · ✅ Phase 4 Frontend & VCS ·
-✅ Phase 5 Hardening & Launch (this change — see `PHASE_5_NOTES.md` for what
-is production-ready vs documented fallback, and the launch checklist).
+✅ Phase 0–7 (scaffold → Risk Engine → autonomy pipeline → governance →
+frontend → hardening → auth → project persistence) ·
+✅ **Finalization** (this change — domain config, prompt-only output, required
+AI API; see `FINALIZATION_NOTES.md`). Phases 2/4's codegen/VCS pieces were
+removed by the finalization pass; their phase notes remain as history.

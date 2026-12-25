@@ -3,7 +3,7 @@
 //
 //   analyze (SSE) -> risk tiers shown -> HIGH approval drawer ->
 //   acknowledge mitigation + rationale -> approve -> chain-verified badge ->
-//   execute -> Monaco/fallback diff viewer -> graceful GITHUB_TOKEN notice
+//   governance-signed handoff prompt released for the approved task
 //
 // Browser download required: `npx playwright install chromium` (network to
 // the Playwright CDN). Where that download is unavailable, run the `api`
@@ -48,7 +48,7 @@ async function openHighGate(page: Page) {
   await expect(page.getByTestId("approval-drawer")).toBeVisible();
 }
 
-test("full UI flow: analyze -> HIGH gate -> approve with mitigation -> execute -> VCS notice", async ({ page }) => {
+test("full UI flow: analyze -> HIGH gate -> approve with mitigation -> handoff prompt released", async ({ page }) => {
   await signInThroughForm(page, SEEDED_ACCOUNTS.reviewer.email, SEEDED_ACCOUNTS.reviewer.password);
   await analyzePrompt(page);
   await openHighGate(page);
@@ -69,14 +69,12 @@ test("full UI flow: analyze -> HIGH gate -> approve with mitigation -> execute -
   await page.getByRole("button", { name: /Close approval drawer/i }).click();
   await expect(page.getByTestId("approval-drawer")).toBeHidden();
 
-  // The approved HIGH task can now execute; the diff viewer renders
-  // (Monaco when its CDN is reachable, the built-in fallback otherwise).
-  await page.getByRole("button", { name: /Generate Code & Run Checks/i }).click();
-  await expect(page.getByTestId("code-diff-viewer")).toBeVisible({ timeout: 60_000 });
-
-  // VCS step surfaces the explicit missing-token notice, never a silent fail.
-  await page.getByRole("button", { name: /Request GitHub PR/i }).click();
-  await expect(page.getByTestId("github-notice")).toContainText(/GITHUB_TOKEN/i, { timeout: 30_000 });
+  // The approved HIGH task's handoff prompt is now released in the inspector
+  // (no code execution surface exists any more).
+  await expect(page.getByRole("button", { name: /Generate Code/i })).toHaveCount(0);
+  const handoff = page.getByTestId("handoff-prompt-section");
+  await expect(handoff).toHaveAttribute("data-status", "ready", { timeout: 30_000 });
+  await expect(handoff).toContainText(/Paste this prompt into your coding agent/i);
 });
 
 test("UI negative path: a developer session sees an insufficient-role message, not a raw 403", async ({ page }) => {
