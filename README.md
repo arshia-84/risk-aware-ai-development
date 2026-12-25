@@ -153,7 +153,8 @@ optional marked inline). Summary:
 | `NEXTAUTH_SECRET`, `NEXTAUTH_URL` | ✅ once authN lands | Installed but **not yet wired** — see Known limitations. |
 | `GITHUB_TOKEN`, `GITHUB_REPO` | Only for live PRs | Unset/placeholder → explicit `GITHUB_TOKEN_MISSING`. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional | Unset/placeholder → deterministic offline fallbacks. |
-| `GOVERNANCE_TRUST_ACTOR_HEADERS` | Must stay `false` in prod | Demo header-trust shim; production fails closed (501) without it until NextAuth lands. |
+| `NEXTAUTH_SECRET` / `NEXTAUTH_URL` | Required in prod | Auth.js sessions (Phase 6). Governance fails closed (501) without the secret. See `PHASE_6_NOTES.md`. |
+| `ALLOW_DEV_IMPERSONATION` | Must stay unset in prod | Dev-only `x-actor-*` fallback; ignored when `NODE_ENV=production`. |
 | `GOVERNANCE_AUDIT_STORE`, `GOVERNANCE_AUDIT_LEDGER_PATH`, `GOVERNANCE_ENQUEUE` | Optional | Fallback ledger + post-approval queue behaviour. |
 | `SANDBOX_MODE`, `SANDBOX_DOCKER_IMAGE`, `SANDBOX_NODE_MODULES`, `SEMGREP_ENABLED` | Optional | Sandbox verification behaviour. |
 | `RATE_LIMIT_*` | Recommended | Store (`memory`/`redis`), per-bucket limits, `RATE_LIMIT_TRUST_PROXY_HEADERS` behind your platform proxy. |
@@ -222,11 +223,9 @@ rollback: see [`DEPLOYMENT.md`](DEPLOYMENT.md). Container images:
 
 ## Known limitations (Phase 5)
 
-- **No real authentication yet.** `next-auth` is installed but no provider/
-  session route is wired; `lib/auth/actor.ts` resolves `x-actor-*` headers
-  (dev/demo shim) and fails closed with 501 in production unless
-  `GOVERNANCE_TRUST_ACTOR_HEADERS=true`. Closing this gap is itemised in
-  `PHASE_5_NOTES.md` — it is the launch blocker for any public deployment.
+- **Authentication is session-based (Phase 6).** Auth.js credentials sign-in,
+  route protection, and session actors are in place; see `PHASE_6_NOTES.md`.
+  Email verification, password reset, and session revocation are Phase 7 items.
 - **Database/queue fallbacks are demo-grade.** Without reachable Postgres the
   audit ledger is a local JSON file (loaded once per process — tampering is
   detected on restart/fresh load, and chain verification runs on every

@@ -1,12 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as approveRoute } from "@/app/api/tasks/[id]/approve/route";
 import { POST as rejectRoute } from "@/app/api/tasks/[id]/reject/route";
 import { resetGovernanceRuntime, setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
-import { actorHeaders, createTestRuntime, jsonRequest, stubSideEffects, taskParams } from "./helpers";
+import { createTestRuntime, jsonRequest, stubSideEffects, taskParams } from "./helpers";
+import { sessionHeaders, signedOut } from "../auth/testSession";
+
+vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
 
 let runtime: GovernanceRuntime;
 
 beforeEach(() => {
+  signedOut();
   runtime = createTestRuntime();
   setGovernanceRuntime(runtime);
 });
@@ -15,7 +19,7 @@ afterEach(async () => {
   await resetGovernanceRuntime();
 });
 
-function approveRequest(id: string, body: unknown, headers: Record<string, string> = actorHeaders("security_reviewer")) {
+function approveRequest(id: string, body: unknown, headers: Record<string, string> = sessionHeaders("security_reviewer")) {
   return jsonRequest(`http://localhost/api/tasks/${id}/approve`, body, headers);
 }
 
@@ -27,21 +31,22 @@ describe("POST /api/tasks/[id]/approve", () => {
     );
     expect(response.status).toBe(401);
     const json = await response.json();
-    expect(json.code).toBe("MISSING_ACTOR");
+    expect(json.code).toBe("UNAUTHENTICATED");
     expect(await runtime.ledger.list()).toHaveLength(0);
   });
 
-  it("rejects an unknown role header", async () => {
+  it("ignores forged identity headers when there is no session", async () => {
     const response = await approveRoute(
       approveRequest(
         "authentication",
         { rationale: "Reviewed.", selectedMitigations: ["x"] },
-        { "x-actor-email": "someone@example.com", "x-actor-role": "superuser" },
+        { ...sessionHeaders(null), "x-actor-email": "admin@example.com", "x-actor-role": "admin" },
       ),
       taskParams("authentication"),
     );
     expect(response.status).toBe(401);
-    expect((await response.json()).code).toBe("UNKNOWN_ROLE");
+    expect((await response.json()).code).toBe("UNAUTHENTICATED");
+    expect(await runtime.ledger.list()).toHaveLength(0);
   });
 
   it("blocks a developer with 403 and writes nothing", async () => {
@@ -49,7 +54,7 @@ describe("POST /api/tasks/[id]/approve", () => {
       approveRequest(
         "payment-integration",
         { rationale: "Looks fine.", selectedMitigations: ["Verify raw-body webhook HMAC signatures"] },
-        actorHeaders("developer"),
+        sessionHeaders("developer"),
       ),
       taskParams("payment-integration"),
     );
@@ -104,7 +109,7 @@ describe("POST /api/tasks/[id]/approve", () => {
           rationale: "HMAC verification and idempotency reviewed with the payments team.",
           selectedMitigations: ["Verify raw-body webhook HMAC signatures", "Enforce idempotency keys & ledger reconciliation"],
         },
-        actorHeaders("security_reviewer", "reviewer@example.com"),
+        sessionHeaders("security_reviewer", "reviewer@example.com"),
       ),
       taskParams("payment-integration"),
     );
@@ -137,7 +142,7 @@ describe("POST /api/tasks/[id]/approve", () => {
       approveRequest(
         "authorization-system",
         { rationale: "Default-deny matrix reviewed with platform.", selectedMitigations: ["Default-deny policy evaluation on every route"] },
-        actorHeaders("admin"),
+        sessionHeaders("admin"),
       ),
       taskParams("authorization-system"),
     );
@@ -177,7 +182,7 @@ describe("POST /api/tasks/[id]/approve", () => {
 describe("POST /api/tasks/[id]/reject", () => {
   it("blocks a developer with 403", async () => {
     const response = await rejectRoute(
-      jsonRequest("http://localhost/api/tasks/authentication/reject", { rationale: "Not ready." }, actorHeaders("developer")),
+      jsonRequest("http://localhost/api/tasks/authentication/reject", { rationale: "Not ready." }, sessionHeaders("developer")),
       taskParams("authentication"),
     );
     expect(response.status).toBe(403);
@@ -189,7 +194,7 @@ describe("POST /api/tasks/[id]/reject", () => {
       jsonRequest(
         "http://localhost/api/tasks/authentication/reject",
         { rationale: "Session token rotation is unspecified; rejecting until the design is complete." },
-        actorHeaders("security_reviewer"),
+        sessionHeaders("security_reviewer"),
       ),
       taskParams("authentication"),
     );
@@ -205,7 +210,7 @@ describe("POST /api/tasks/[id]/reject", () => {
 
   it("requires a rationale", async () => {
     const response = await rejectRoute(
-      jsonRequest("http://localhost/api/tasks/authentication/reject", { rationale: "" }, actorHeaders("admin")),
+      jsonRequest("http://localhost/api/tasks/authentication/reject", { rationale: "" }, sessionHeaders("admin")),
       taskParams("authentication"),
     );
     expect(response.status).toBe(400);

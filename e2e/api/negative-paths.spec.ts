@@ -3,12 +3,20 @@
 // hardening surface (401 anonymous, 404 unknown task, 400 invalid input,
 // 429 rate limited) against the production server from playwright.config.ts.
 import { expect, test, type APIRequestContext } from "@playwright/test";
+import { authHeaders, developerCookie, SEEDED_ACCOUNTS, signInCookie } from "./session";
 
 const PROMPT =
   "Build a SaaS workspace app with JWT authentication, Stripe billing webhooks, and a public /health status endpoint.";
 
-const REVIEWER = { "x-actor-email": "reviewer@example.com", "x-actor-role": "security_reviewer" };
-const DEVELOPER = { "x-actor-email": "developer@example.com", "x-actor-role": "developer" };
+// Phase 6: identity comes from a real session cookie (no x-actor-* headers).
+// Filled in by beforeAll below from the seeded accounts.
+let REVIEWER: Record<string, string> = {};
+let DEVELOPER: Record<string, string> = {};
+
+test.beforeAll(async () => {
+  REVIEWER = authHeaders(await signInCookie(SEEDED_ACCOUNTS.reviewer.email, SEEDED_ACCOUNTS.reviewer.password));
+  DEVELOPER = authHeaders(await developerCookie());
+});
 
 let ipCounter = 100;
 function clientIp(): Record<string, string> {

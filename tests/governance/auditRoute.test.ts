@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signedOut } from "../auth/testSession";
 import { GET as auditRoute } from "@/app/api/projects/[id]/audit/route";
 import { InMemoryAuditLedgerStore, cloneEntry } from "@lib/audit/store";
 import type { AuditEntry } from "@lib/audit/types";
 import { resetGovernanceRuntime, setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
-import { actorHeaders, chainDrafts, createTestRuntime, getRequest, makeDraft, taskParams } from "./helpers";
+import { chainDrafts, createTestRuntime, getRequest, makeDraft, taskParams } from "./helpers";
+import { sessionHeaders } from "../auth/testSession";
+
+vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
 
 let runtime: GovernanceRuntime;
 
@@ -18,6 +22,7 @@ function runtimeWith(entries: AuditEntry[]): GovernanceRuntime {
 }
 
 beforeEach(() => {
+  signedOut();
   runtime = runtimeWith([]);
   setGovernanceRuntime(runtime);
 });
@@ -44,12 +49,12 @@ describe("GET /api/projects/[id]/audit", () => {
   it("requires an authenticated actor", async () => {
     const response = await auditRoute(getRequest(auditUrl("demo-project")), taskParams("demo-project"));
     expect(response.status).toBe(401);
-    expect((await response.json()).code).toBe("MISSING_ACTOR");
+    expect((await response.json()).code).toBe("UNAUTHENTICATED");
   });
 
   it("forbids developers from exporting the ledger", async () => {
     const response = await auditRoute(
-      getRequest(auditUrl("demo-project"), actorHeaders("developer")),
+      getRequest(auditUrl("demo-project"), sessionHeaders("developer")),
       taskParams("demo-project"),
     );
     expect(response.status).toBe(403);
@@ -61,7 +66,7 @@ describe("GET /api/projects/[id]/audit", () => {
   it("returns the project slice as JSON with a verified chain", async () => {
     setGovernanceRuntime(runtimeWith(SEEDED));
     const response = await auditRoute(
-      getRequest(auditUrl("demo-project"), actorHeaders("security_reviewer")),
+      getRequest(auditUrl("demo-project"), sessionHeaders("security_reviewer")),
       taskParams("demo-project"),
     );
 
@@ -84,7 +89,7 @@ describe("GET /api/projects/[id]/audit", () => {
   it("returns an empty, still-valid report for a project without decisions", async () => {
     setGovernanceRuntime(runtimeWith(SEEDED));
     const response = await auditRoute(
-      getRequest(auditUrl("unknown-project"), actorHeaders("admin")),
+      getRequest(auditUrl("unknown-project"), sessionHeaders("admin")),
       taskParams("unknown-project"),
     );
 
@@ -98,7 +103,7 @@ describe("GET /api/projects/[id]/audit", () => {
   it("exports CSV with escaping and chain headers", async () => {
     setGovernanceRuntime(runtimeWith(SEEDED));
     const response = await auditRoute(
-      getRequest(auditUrl("demo-project", "?format=csv"), actorHeaders("security_reviewer")),
+      getRequest(auditUrl("demo-project", "?format=csv"), sessionHeaders("security_reviewer")),
       taskParams("demo-project"),
     );
 
@@ -121,7 +126,7 @@ describe("GET /api/projects/[id]/audit", () => {
   it("selects CSV through the Accept header too", async () => {
     setGovernanceRuntime(runtimeWith(SEEDED));
     const response = await auditRoute(
-      getRequest(auditUrl("demo-project"), { ...actorHeaders("admin"), accept: "text/csv" }),
+      getRequest(auditUrl("demo-project"), { ...sessionHeaders("admin"), accept: "text/csv" }),
       taskParams("demo-project"),
     );
     expect(response.headers.get("content-type")).toContain("text/csv");
@@ -129,7 +134,7 @@ describe("GET /api/projects/[id]/audit", () => {
 
   it("rejects an unsupported format", async () => {
     const response = await auditRoute(
-      getRequest(auditUrl("demo-project", "?format=xml"), actorHeaders("admin")),
+      getRequest(auditUrl("demo-project", "?format=xml"), sessionHeaders("admin")),
       taskParams("demo-project"),
     );
     expect(response.status).toBe(400);
@@ -141,7 +146,7 @@ describe("GET /api/projects/[id]/audit", () => {
     setGovernanceRuntime(runtimeWith(tampered));
 
     const response = await auditRoute(
-      getRequest(auditUrl("demo-project"), actorHeaders("security_reviewer")),
+      getRequest(auditUrl("demo-project"), sessionHeaders("security_reviewer")),
       taskParams("demo-project"),
     );
 
@@ -152,7 +157,7 @@ describe("GET /api/projects/[id]/audit", () => {
     expect(json.chain.break.index).toBe(0);
 
     const csv = await auditRoute(
-      getRequest(auditUrl("demo-project", "?format=csv"), actorHeaders("security_reviewer")),
+      getRequest(auditUrl("demo-project", "?format=csv"), sessionHeaders("security_reviewer")),
       taskParams("demo-project"),
     );
     expect(csv.headers.get("x-audit-chain-verified")).toBe("false");
@@ -171,7 +176,7 @@ describe("GET /api/projects/[id]/audit", () => {
     });
 
     const response = await auditRoute(
-      getRequest(auditUrl("demo-project"), actorHeaders("admin")),
+      getRequest(auditUrl("demo-project"), sessionHeaders("admin")),
       taskParams("demo-project"),
     );
     expect(response.status).toBe(500);

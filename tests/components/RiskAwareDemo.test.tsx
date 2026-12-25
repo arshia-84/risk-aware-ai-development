@@ -4,6 +4,15 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import RiskAwareDemo from "@/components/RiskAwareDemo";
 
+// Phase 6: the demo reads the Auth.js session. The component tests run without a
+// session (dev identity path), so the hook is replaced with an anonymous session.
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: null, status: "unauthenticated", update: vi.fn() }),
+  signIn: vi.fn(),
+  signOut: vi.fn(),
+  SessionProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 function makeJsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,

@@ -13,6 +13,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { useSession } from "next-auth/react";
+import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
@@ -52,6 +54,7 @@ import {
   fetchProjectAuditApi,
   fetchProjectAuditCsvApi,
   fetchVcsStatusApi,
+  isDevImpersonationUiEnabled,
   requestTaskPullRequestApi,
 } from "@/lib/clientApi";
 import type { AnalyzedComponent, PipelineStage, RiskLevel } from "@lib/risk/types";
@@ -351,8 +354,18 @@ export default function RiskAwareDemo({
   const [activePipelineId, setActivePipelineId] = useState<string | null>(null);
 
   // Governance & Audit State
-  const [actorRole, setActorRole] = useState<ActorRole>("security_reviewer");
-  const [actorEmail, setActorEmail] = useState("reviewer@example.com");
+  // Phase 6: the acting identity is the signed-in Auth.js session. The dev-only
+  // selector state is used only when no session exists and the dev UI flag is on.
+  const { data: authSession } = useSession();
+  const sessionUser = authSession?.user;
+  const sessionIdentity =
+    sessionUser?.email && sessionUser.role ? { role: sessionUser.role as ActorRole, email: sessionUser.email } : null;
+  const [devRole, setDevRole] = useState<ActorRole>("security_reviewer");
+  const [devEmail, setDevEmail] = useState("reviewer@example.com");
+  const identityLocked = sessionIdentity !== null;
+  const showDevSelector = isDevImpersonationUiEnabled() && !identityLocked;
+  const actorRole: ActorRole = sessionIdentity?.role ?? devRole;
+  const actorEmail = sessionIdentity?.email ?? devEmail;
   const [auditReport, setAuditReport] = useState<AuditReportClient | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -652,8 +665,8 @@ export default function RiskAwareDemo({
   // Re-fetch audit whenever acting reviewer role changes (demonstrates real RBAC 403 for developer).
   const handleActorRoleChange = useCallback(
     (nextRole: ActorRole, nextEmail: string) => {
-      setActorRole(nextRole);
-      setActorEmail(nextEmail);
+      setDevRole(nextRole);
+      setDevEmail(nextEmail);
       void refreshAudit(projectId, nextRole, nextEmail).then((report) => {
         if (report) {
           pushLog(
@@ -1548,27 +1561,52 @@ export default function RiskAwareDemo({
           {/* Acting reviewer selector & Audit export bar */}
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-[#0b111c] px-3 py-2">
             <UserCheck className="h-3.5 w-3.5 text-slate-400" />
-            <label htmlFor="workspace-actor-role" className="text-[11px] text-slate-400">
-              Acting as
-            </label>
-            <select
-              id="workspace-actor-role"
-              value={actorRole}
-              onChange={(e) => {
-                const next = DEFAULT_REVIEWER_IDENTITIES.find((i) => i.role === e.target.value);
-                handleActorRoleChange(e.target.value as ActorRole, next?.email ?? actorEmail);
-              }}
-              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 outline-none transition focus:border-cyan-500/60"
-            >
-              {DEFAULT_REVIEWER_IDENTITIES.map((identity) => (
-                <option key={identity.role} value={identity.role}>
-                  {identity.label}
-                </option>
-              ))}
-            </select>
-            <span className="text-[11px] text-slate-500">
-              Role checked server-side (developer → 403).
-            </span>
+            {identityLocked && sessionIdentity ? (
+              <>
+                <UserCheck className="h-3.5 w-3.5 text-cyan-400" />
+                <span className="text-[11px] text-slate-300">
+                  Signed in as <span className="font-mono text-slate-100">{sessionIdentity.email}</span> ·{" "}
+                  <span className="font-mono text-cyan-300">{sessionIdentity.role}</span>
+                </span>
+                <span className="text-[11px] text-slate-500">Role enforced server-side (developer → 403).</span>
+              </>
+            ) : showDevSelector ? (
+              <>
+                <label htmlFor="workspace-actor-role" className="text-[11px] text-slate-400">
+                  Acting as (dev only)
+                </label>
+                <select
+                  id="workspace-actor-role"
+                  value={actorRole}
+                  onChange={(e) => {
+                    const next = DEFAULT_REVIEWER_IDENTITIES.find((i) => i.role === e.target.value);
+                    handleActorRoleChange(e.target.value as ActorRole, next?.email ?? actorEmail);
+                  }}
+                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 outline-none transition focus:border-cyan-500/60"
+                >
+                  {DEFAULT_REVIEWER_IDENTITIES.map((identity) => (
+                    <option key={identity.role} value={identity.role}>
+                      {identity.label}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[11px] text-slate-500">Role checked server-side (developer → 403).</span>
+              </>
+            ) : (
+              <>
+                <UserCheck className="h-3.5 w-3.5 text-slate-400" />
+                <span className="text-[11px] text-slate-300">
+                  Not signed in. Approving tasks and exporting the audit ledger require a security reviewer or admin
+                  account.
+                </span>
+                <Link
+                  href="/login?callbackUrl=%2Fdemo"
+                  className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/20"
+                >
+                  Sign in
+                </Link>
+              </>
+            )}
 
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               <button
@@ -1743,6 +1781,8 @@ export default function RiskAwareDemo({
         actorRole={actorRole}
         actorEmail={actorEmail}
         onActorRoleChange={handleActorRoleChange}
+        identityLocked={identityLocked}
+        showDevSelector={showDevSelector}
         auditReport={auditReport}
         auditLoading={auditLoading}
         auditError={auditError}

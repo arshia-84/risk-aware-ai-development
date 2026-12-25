@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import {
   ApiClientError,
+  describeGateError,
   fetchProjectAuditApi,
   submitGateDecisionApi,
 } from "@/lib/clientApi";
@@ -71,6 +72,10 @@ export interface ApprovalDrawerProps {
   actorRole: ActorRole;
   actorEmail: string;
   onActorRoleChange?: (role: ActorRole, email: string) => void;
+  /** Phase 6: true when the acting identity comes from a real session (read-only display). */
+  identityLocked?: boolean;
+  /** Phase 6: show the dev-only identity selector (ignored when `identityLocked`). */
+  showDevSelector?: boolean;
   auditReport: AuditReportClient | null;
   auditLoading?: boolean;
   auditError?: string | null;
@@ -95,6 +100,8 @@ export function ApprovalDrawer({
   actorRole,
   actorEmail,
   onActorRoleChange,
+  identityLocked = false,
+  showDevSelector = true,
   auditReport,
   auditLoading = false,
   auditError = null,
@@ -232,13 +239,7 @@ export function ApprovalDrawer({
           onAuditUpdated?.(null, msg);
         }
       } catch (error) {
-        if (error instanceof ApiClientError) {
-          setInlineError(
-            `${error.code ? `${error.code} (HTTP ${error.status}): ` : `HTTP ${error.status}: `}${error.message}`,
-          );
-        } else {
-          setInlineError(error instanceof Error ? error.message : String(error));
-        }
+        setInlineError(describeGateError(error, actorRole));
       } finally {
         setSubmitting(null);
       }
@@ -333,38 +334,75 @@ export function ApprovalDrawer({
             {/* Scrollable Content */}
             <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
               {/* Acting Reviewer Selector */}
-              <div className="rounded-lg border border-slate-800 bg-[#0b111c] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+              {/* Acting identity: the signed-in session (Phase 6), the dev-only selector, or a sign-in prompt. */}
+              <div className="rounded-lg border border-slate-800 bg-[#0b111c] p-3" data-testid="drawer-identity">
+                {identityLocked ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+                      <UserCheck className="h-3.5 w-3.5 text-cyan-400" />
+                      <span>
+                        Signed in as <span className="font-mono text-slate-100">{actorEmail}</span> ·{" "}
+                        <span className="font-mono text-cyan-300">{actorRole}</span>
+                      </span>
+                    </div>
+                    {actorRole === "developer" && (
+                      <p
+                        role="note"
+                        className="mt-2 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-200"
+                      >
+                        Insufficient role: developers cannot approve or reject gated tasks. Ask a security reviewer or admin.
+                      </p>
+                    )}
+                  </>
+                ) : showDevSelector ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                        <UserCheck className="h-3.5 w-3.5 text-cyan-400" />
+                        <label htmlFor="drawer-actor-role">Acting Reviewer Identity (dev only)</label>
+                      </div>
+                      <select
+                        id="drawer-actor-role"
+                        aria-label="Acting Reviewer Identity"
+                        value={actorRole}
+                        onChange={(e) => {
+                          const next = DEFAULT_REVIEWER_IDENTITIES.find((i) => i.role === e.target.value);
+                          onActorRoleChange?.(e.target.value as ActorRole, next?.email ?? actorEmail);
+                        }}
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-cyan-500/60"
+                      >
+                        {DEFAULT_REVIEWER_IDENTITIES.map((identity) => (
+                          <option key={identity.role} value={identity.role}>
+                            {identity.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-slate-400">
+                      Development identity headers sent to{" "}
+                      <span className="font-mono text-slate-300">POST /api/tasks/{task.id}/approve|reject</span>. The server
+                      enforces the role (developer → 403).
+                    </p>
+                    {actorRole === "developer" && (
+                      <p
+                        role="note"
+                        className="mt-2 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-200"
+                      >
+                        Insufficient role: developers cannot approve or reject gated tasks. Ask a security reviewer or admin.
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
                     <UserCheck className="h-3.5 w-3.5 text-cyan-400" />
-                    <label htmlFor="drawer-actor-role">Acting Reviewer Identity</label>
-                  </div>
-                  <select
-                    id="drawer-actor-role"
-                    aria-label="Acting Reviewer Identity"
-                    value={actorRole}
-                    onChange={(e) => {
-                      const next = DEFAULT_REVIEWER_IDENTITIES.find((i) => i.role === e.target.value);
-                      onActorRoleChange?.(e.target.value as ActorRole, next?.email ?? actorEmail);
-                    }}
-                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-cyan-500/60"
-                  >
-                    {DEFAULT_REVIEWER_IDENTITIES.map((identity) => (
-                      <option key={identity.role} value={identity.role}>
-                        {identity.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <p className="mt-1.5 text-[11px] text-slate-400">
-                  Authenticated headers sent to{" "}
-                  <span className="font-mono text-slate-300">POST /api/tasks/{task.id}/approve|reject</span>.
-                  {actorRole === "developer" && (
-                    <span className="ml-1 font-medium text-rose-300">
-                      Developer role will be denied server-side (403 FORBIDDEN).
+                    <span>
+                      Not signed in. Approval requires a security reviewer or admin session.{" "}
+                      <a href="/login?callbackUrl=%2Fdemo" className="font-medium text-cyan-300 underline-offset-2 hover:underline">
+                        Sign in
+                      </a>
                     </span>
-                  )}
-                </p>
+                  </p>
+                )}
               </div>
 
               {/* 1. Threat Summary */}

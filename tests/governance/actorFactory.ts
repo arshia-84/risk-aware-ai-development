@@ -13,6 +13,6 @@ export function makeActor(role: Role, email?: string): Actor {
     id: `actor_${role}`,
     email: resolvedEmail,
     role,
-    source: "actor-headers",
+    source: "session",
   };
 }

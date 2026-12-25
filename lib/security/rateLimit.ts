@@ -28,11 +28,12 @@
 //   RATE_LIMIT_TASKS_PER_MINUTE=120          POST /api/tasks/[id]/*
 //   RATE_LIMIT_VCS_PER_MINUTE=60             /api/vcs/*
 //   RATE_LIMIT_AUDIT_PER_MINUTE=120          GET  /api/projects/[id]/audit
+//   RATE_LIMIT_AUTH_PER_MINUTE=30            POST /api/auth/signup, /api/auth/callback/credentials
 //   RATE_LIMIT_TRUST_PROXY_HEADERS=true      honour X-Forwarded-For
 
 import { NextResponse } from "next/server";
 
-export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "vcs" | "audit";
+export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "vcs" | "audit" | "auth";
 
 export type RateLimitStoreKind = "memory" | "redis" | "redis-fallback-memory" | "disabled";
 
@@ -61,6 +62,7 @@ export const RATE_LIMIT_DEFAULTS: Record<RateLimitBucket, number> = {
   tasks: 120,
   vcs: 60,
   audit: 120,
+  auth: 30,
 };
 
 const REDIS_TIMEOUT_MS = 500;
@@ -94,6 +96,7 @@ export function getRateLimitConfig(env: NodeJS.ProcessEnv = process.env): RateLi
       tasks: parsePositiveInt(env.RATE_LIMIT_TASKS_PER_MINUTE, RATE_LIMIT_DEFAULTS.tasks, 100_000),
       vcs: parsePositiveInt(env.RATE_LIMIT_VCS_PER_MINUTE, RATE_LIMIT_DEFAULTS.vcs, 100_000),
       audit: parsePositiveInt(env.RATE_LIMIT_AUDIT_PER_MINUTE, RATE_LIMIT_DEFAULTS.audit, 100_000),
+      auth: parsePositiveInt(env.RATE_LIMIT_AUTH_PER_MINUTE, RATE_LIMIT_DEFAULTS.auth, 100_000),
     },
   };
 }

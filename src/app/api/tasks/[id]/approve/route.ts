@@ -35,7 +35,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   const id = parsedId.data;
 
-  const actor = resolveActor(request);
+  const actor = await resolveActor(request);
   if (!actor.ok) {
     return NextResponse.json({ error: actor.message, code: actor.code }, { status: actor.status });
   }

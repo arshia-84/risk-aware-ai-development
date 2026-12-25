@@ -13,6 +13,17 @@
 // names/testids), so they are validated in CI even when a local sandbox
 // cannot launch a browser.
 import { expect, test, type Page } from "@playwright/test";
+import { createDeveloperAccount, SEEDED_ACCOUNTS } from "../api/session";
+
+// Phase 6: the workspace requires a session. The UI tests sign in through the
+// /login form (real credentials, real cookie) before opening the workspace.
+async function signInThroughForm(page: Page, email: string, password: string) {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: /^Sign in$/ }).click();
+  await expect(page.getByLabel("Project requirements prompt")).toBeVisible({ timeout: 30_000 });
+}
 
 const PROMPT =
   "Build a SaaS workspace app with JWT authentication, Stripe billing webhooks, a public /health status endpoint, and user profile CRUD pages.";
@@ -38,12 +49,13 @@ async function openHighGate(page: Page) {
 }
 
 test("full UI flow: analyze -> HIGH gate -> approve with mitigation -> execute -> VCS notice", async ({ page }) => {
+  await signInThroughForm(page, SEEDED_ACCOUNTS.reviewer.email, SEEDED_ACCOUNTS.reviewer.password);
   await analyzePrompt(page);
   await openHighGate(page);
 
   const drawer = page.getByTestId("approval-drawer");
-  // Acting reviewer defaults to security_reviewer; acknowledge >= 1 mitigation.
-  await drawer.getByLabel("Acting Reviewer Identity").selectOption("security_reviewer");
+  // The acting identity is the signed-in session (security_reviewer); no selector.
+  await expect(drawer.getByTestId("drawer-identity")).toContainText(/security_reviewer/);
   await drawer.getByRole("checkbox").first().check();
   await drawer
     .getByLabel(/Reviewer Rationale/i)
@@ -67,12 +79,16 @@ test("full UI flow: analyze -> HIGH gate -> approve with mitigation -> execute -
   await expect(page.getByTestId("github-notice")).toContainText(/GITHUB_TOKEN/i, { timeout: 30_000 });
 });
 
-test("UI negative path: developer identity is denied by the server (403)", async ({ page }) => {
+test("UI negative path: a developer session sees an insufficient-role message, not a raw 403", async ({ page }) => {
+  // Real signup through the API, then sign in through the form as that developer.
+  const developer = await createDeveloperAccount();
+  await signInThroughForm(page, developer.email, developer.password);
+  await expect(page.getByTestId("account-identity")).toContainText(developer.email);
+
   await analyzePrompt(page);
   await openHighGate(page);
 
   const drawer = page.getByTestId("approval-drawer");
-  await drawer.getByLabel("Acting Reviewer Identity").selectOption("developer");
   await drawer.getByRole("checkbox").first().check();
   await drawer
     .getByLabel(/Reviewer Rationale/i)
@@ -80,5 +96,6 @@ test("UI negative path: developer identity is denied by the server (403)", async
 
   await drawer.getByRole("button", { name: /Approve & Unlock/i }).click();
   await expect(drawer.getByTestId("drawer-error-alert")).toBeVisible({ timeout: 30_000 });
-  await expect(drawer.getByTestId("drawer-error-alert")).toContainText(/may not approve|403|FORBIDDEN/i);
+  await expect(drawer.getByTestId("drawer-error-alert")).toContainText(/Insufficient role/i);
+  await expect(drawer.getByTestId("drawer-error-alert")).not.toContainText(/HTTP 403/);
 });
