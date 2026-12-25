@@ -9,8 +9,10 @@
 // Mapping notes
 //  - `actorEmail` has no column, so it is stored inside the hashed
 //    `riskSnapshot` JSON (and mirrored on the entry) to keep round-trips exact.
-//  - `projectId` is likewise stored in `riskSnapshot` and falls back to the
-//    related `TaskComponent.projectId`.
+//  - Phase 7: `projectId` and `actorUserId` are real columns. Reads prefer
+//    the columns and fall back to the values frozen in `riskSnapshot` / the
+//    related `TaskComponent.projectId` for pre-Phase-7 rows. Writes set both
+//    the column and the snapshot so every store stays byte-identical.
 //  - `entryHash` covers `role`, `createdAt` and the snapshot, so editing a role
 //    or timestamp directly in the database is detected by `verifyChain`.
 
@@ -23,7 +25,10 @@ import type { AuditDecision, AuditEntry, AuditEntryDraft, AuditRiskSnapshot, Aud
 export interface PrismaAuditRow {
   id: string;
   taskId: string;
-  actorId: string;
+  projectId?: string | null;
+  /** Phase 7 column name; `actorId` is the pre-Phase-7 name. */
+  actorUserId?: string;
+  actorId?: string;
   role: string;
   decision: string;
   rationale?: string | null;
@@ -46,13 +51,18 @@ export interface PrismaUserDelegate {
 
 export interface PrismaProjectDelegate {
   upsert?(args: Record<string, unknown>): Promise<unknown>;
+  create?(args: Record<string, unknown>): Promise<unknown>;
   findUnique?(args: Record<string, unknown>): Promise<unknown>;
+  findMany?(args?: Record<string, unknown>): Promise<unknown>;
+  delete?(args: Record<string, unknown>): Promise<unknown>;
 }
 
 export interface PrismaTaskDelegate {
   findUnique(args: Record<string, unknown>): Promise<unknown>;
+  findMany?(args?: Record<string, unknown>): Promise<unknown>;
   update(args: Record<string, unknown>): Promise<unknown>;
   upsert?(args: Record<string, unknown>): Promise<unknown>;
+  deleteMany?(args: Record<string, unknown>): Promise<unknown>;
 }
 
 export interface PrismaLikeClient {
@@ -100,11 +110,13 @@ export function mapAuditRow(row: PrismaAuditRow): AuditEntry {
   const taskProjectId = row.task?.projectId ?? null;
   const riskSnapshot = readSnapshot(row.riskSnapshot, taskProjectId);
   const createdAt = row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt ?? "");
+  const actorUserId = row.actorUserId ?? row.actorId ?? "";
   return {
     id: row.id,
     taskId: row.taskId,
-    projectId: riskSnapshot.projectId ?? taskProjectId,
-    actorId: row.actorId,
+    projectId: row.projectId ?? riskSnapshot.projectId ?? taskProjectId,
+    actorId: actorUserId,
+    actorUserId,
     actorEmail: riskSnapshot.actorEmail,
     role: normalizeRole(row.role) ?? (row.role as Role),
     decision: (row.decision === "REJECTED" ? "REJECTED" : "APPROVED") as AuditDecision,
@@ -118,10 +130,12 @@ export function mapAuditRow(row: PrismaAuditRow): AuditEntry {
 }
 
 function toRow(entry: AuditEntry): Record<string, unknown> {
+  const actorUserId = entry.actorUserId ?? entry.actorId;
   return {
     id: entry.id,
     taskId: entry.taskId,
-    actorId: entry.actorId,
+    projectId: entry.projectId ?? entry.riskSnapshot.projectId ?? null,
+    actorUserId,
     role: entry.role,
     decision: entry.decision,
     rationale: entry.rationale,

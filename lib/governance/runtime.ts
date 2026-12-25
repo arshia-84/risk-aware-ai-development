@@ -13,6 +13,14 @@
 // by `GET /api/projects/[id]/audit`, which reports which store answered.
 //
 // Tests inject a runtime with `setGovernanceRuntime(...)`.
+//
+// Phase 7: both runtime builders hydrate the local analyzed-task registry
+// from `.governance/analyzed-tasks.json` at startup (`loadAnalyzedTasksFromDisk`)
+// and attach a project repository (`projects`). Hydrating in Prisma mode too
+// is what makes the defensive `findTask` fallback (see `prismaTasks.ts`)
+// effective after a store switch. `projects` is optional on the interface so
+// pre-Phase-7 test doubles that build runtime literals keep compiling;
+// `resolveProjectRepository` derives one for them.
 
 import {
   DEFAULT_LEDGER_PATH,
@@ -23,6 +31,12 @@ import {
 import type { AuditStoreInfo, TaskDataSource } from "../audit/types";
 import { createPrismaAuditLedgerStore, type PrismaLikeClient } from "../audit/prismaStore";
 import type { DecisionSideEffects } from "./approvalService";
+import { loadAnalyzedTasksFromDisk } from "./demoCatalog";
+import {
+  createLocalProjectRepository,
+  createPrismaProjectRepository,
+  type GovernanceProjectRepository,
+} from "./projects";
 import { createPrismaTaskRepository } from "./prismaTasks";
 import { createDevelopmentSideEffects } from "./sideEffects";
 import { DemoTaskRepository, type GovernanceTaskRepository } from "./tasks";
@@ -34,7 +48,31 @@ export interface GovernanceRuntime {
   ledger: AuditLedgerStore;
   sideEffects: DecisionSideEffects;
   mode: PersistenceMode;
+  /** Phase 7 project store; optional for injected test doubles. */
+  projects?: GovernanceProjectRepository;
   info(): GovernanceRuntimeInfo;
+}
+
+/**
+ * Returns the runtime's project repository, deriving one for runtimes that
+ * were built without one (test doubles): Prisma runtimes expose their client
+ * on `tasks.prismaClient`; everything else gets the local repository.
+ */
+export function resolveProjectRepository(
+  runtime: GovernanceRuntime,
+  env: NodeJS.ProcessEnv = process.env,
+): GovernanceProjectRepository {
+  if (runtime.projects) return runtime.projects;
+  if (runtime.mode === "prisma") {
+    const client = (runtime.tasks as unknown as { prismaClient?: PrismaLikeClient }).prismaClient;
+    if (client) {
+      return createPrismaProjectRepository(client, {
+        fallback: createLocalProjectRepository({ env }),
+        env,
+      });
+    }
+  }
+  return createLocalProjectRepository({ env });
 }
 
 export interface GovernanceRuntimeInfo {
@@ -82,11 +120,15 @@ export function createLocalGovernanceRuntime(env: NodeJS.ProcessEnv = process.en
       ? new InMemoryAuditLedgerStore()
       : new FileAuditLedgerStore({ filePath: env.GOVERNANCE_AUDIT_LEDGER_PATH || DEFAULT_LEDGER_PATH });
 
+  // Phase 7: hydrate analyzed tasks from disk so a restart keeps them.
+  loadAnalyzedTasksFromDisk(env);
+
   return {
-    tasks: new DemoTaskRepository(),
+    tasks: new DemoTaskRepository(env),
     ledger,
     sideEffects: createDevelopmentSideEffects({ env }),
     mode,
+    projects: createLocalProjectRepository({ env }),
     info: () => ({ mode, ledger: ledger.info, taskSource: "demo-catalog", note: noteForMode(mode) }),
   };
 }
@@ -115,11 +157,18 @@ async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRu
 
   const connected = client;
   const ledger = createPrismaAuditLedgerStore(connected);
+  // Phase 7: hydrate the local registry so the defensive fallback lookup is
+  // ready if a task analyzed during a database outage is requested now.
+  loadAnalyzedTasksFromDisk(env);
   return {
-    tasks: createPrismaTaskRepository(connected),
+    tasks: createPrismaTaskRepository(connected, env),
     ledger,
     sideEffects: createDevelopmentSideEffects({ env }),
     mode: "prisma",
+    projects: createPrismaProjectRepository(connected, {
+      fallback: createLocalProjectRepository({ env }),
+      env,
+    }),
     info: () => ({ mode: "prisma", ledger: ledger.info, taskSource: "database", note: noteForMode("prisma") }),
   };
 }

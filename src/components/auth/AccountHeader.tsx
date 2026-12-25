@@ -43,6 +43,9 @@ export function AccountHeader() {
       <Link href="/dashboard" className="text-xs font-medium text-slate-300 transition hover:text-white">
         Dashboard
       </Link>
+      <Link href="/dashboard/new" className="text-xs font-medium text-slate-300 transition hover:text-white">
+        New analysis
+      </Link>
       <Link href="/demo" className="text-xs font-medium text-slate-300 transition hover:text-white">
         Demo
       </Link>

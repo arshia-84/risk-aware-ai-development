@@ -61,17 +61,22 @@ model User {
   approvals ApprovalAuditLog[] @relation("Approver")
 }
 
+// Phase 7: a Project is one analyzed requirement owned by exactly one user.
+// The dashboard lists projects by `ownerId`; every analysis persists its
+// TaskComponents under the project (see lib/governance/persistAnalysis.ts).
+// Unused Phase 0 fields (`repoUrl`, `overallRiskScore`, `status`) were dropped:
+// `repoUrl` was never wired up, and the overall score / display status are
+// derived from the components at read time (lib/governance/projects.ts).
 model Project {
-  id               String   @id @default(cuid())
-  name             String
-  description      String?
-  repoUrl          String?
-  overallRiskScore Int      @default(0)
-  status           String   @default("ACTIVE")
-  ownerId          String
-  owner            User     @relation("ProjectOwner", fields: [ownerId], references: [id])
-  components       TaskComponent[]
-  createdAt        DateTime @default(now())
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  ownerId     String
+  owner       User     @relation("ProjectOwner", fields: [ownerId], references: [id])
+  components  TaskComponent[]
+  auditLogs   ApprovalAuditLog[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
 
   @@index([ownerId])
 }
@@ -106,8 +111,16 @@ model ApprovalAuditLog {
   id                  String   @id @default(cuid())
   taskId              String
   task                TaskComponent @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  actorId             String
-  actor               User     @relation("Approver", fields: [actorId], references: [id])
+  // Phase 7: the project the decided task belongs to. Nullable because
+  // pre-Phase-7 rows only carried it inside `riskSnapshot`, and because a
+  // decision recorded for a task that only exists in the local fallback
+  // registry has no `Project` row to link to. Scoped audit reads filter on
+  // this column (falling back to the snapshot) in lib/audit/prismaStore.ts.
+  projectId           String?
+  project             Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  // Phase 7: renamed from `actorId` — the acting `User` who approved/rejected.
+  actorUserId         String
+  actorUser           User     @relation("Approver", fields: [actorUserId], references: [id])
   role                Role
   decision            Decision
   rationale           String?
@@ -120,5 +133,6 @@ model ApprovalAuditLog {
   createdAt           DateTime @default(now())
 
   @@index([taskId])
-  @@index([actorId])
+  @@index([projectId])
+  @@index([actorUserId])
 }

@@ -2,12 +2,52 @@
 // and `POST /api/projects/analyze/stream` (SSE).
 
 import { NextResponse } from "next/server";
+import { resolveActor } from "../auth/actor";
 import { checkRateLimit, rateLimitExceededResponse, type RateLimitBucket } from "../security/rateLimit";
 import { getGovernanceRuntime } from "../governance/runtime";
-import { persistAnalyzedProject } from "../governance/persistAnalysis";
+import { PersistenceError, persistAnalyzedProject, type PersistAnalysisInput } from "../governance/persistAnalysis";
+import type { ProjectOwnerRef } from "../governance/projects";
 import { enrichAnalysisComponents } from "./enrichment";
 import { runAnalysis } from "./pipeline";
 import { analyzeRequestSchema, analyzeResponseSchema } from "./schema";
+
+/**
+ * Phase 7: the analyzed project is owned by the signed-in user. Actor
+ * resolution is best-effort here — in local (no-database) mode analysis has
+ * historically worked without a session (demo/tests), and the persistence
+ * layer decides whether an owner is mandatory: it is required in database
+ * mode, where a missing owner fails the request loudly instead of silently
+ * falling back to the local registry (the old `TASK_NOT_FOUND` root cause).
+ */
+/**
+ * Phase 7: persisted task ids must be unique per analysis run. The pipeline
+ * deliberately produces deterministic component ids (`stableId(prompt,
+ * title)`), so analyzing the same prompt twice — for two different projects
+ * or two different users — would otherwise collide on the `TaskComponent`
+ * primary key / local registry key and silently move tasks between
+ * projects. Suffixing the per-request id at the persistence boundary keeps
+ * the pure pipeline deterministic while giving every persisted task its own
+ * identity; the response carries the persisted ids, so approve/handoff
+ * calls made with them resolve to exactly the right task.
+ */
+function withPersistedIds<T extends { id: string }>(components: readonly T[], requestId: string): T[] {
+  const suffix = requestId.replace(/[^A-Za-z0-9]/g, "").slice(0, 12) || "analysis";
+  return components.map((component) => ({ ...component, id: `${component.id}-${suffix}` }));
+}
+
+async function resolveAnalysisOwner(req: Request): Promise<ProjectOwnerRef | undefined> {
+  try {
+    const resolution = await resolveActor(req);
+    if (!resolution.ok) return undefined;
+    return {
+      id: resolution.actor.id,
+      email: resolution.actor.email,
+      ...(resolution.actor.name ? { name: resolution.actor.name } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 export function wantsSseResponse(req: Request, bodyStream?: boolean, forceSse = false): boolean {
   if (forceSse || bodyStream === true) return true;
@@ -55,6 +95,15 @@ export async function handleAnalyzeRequest(
     );
   }
 
+  const owner = await resolveAnalysisOwner(req);
+  const persistInput = (components: PersistAnalysisInput["components"]): PersistAnalysisInput => ({
+    projectId: parsed.data.projectId,
+    projectName: parsed.data.projectName,
+    prompt: parsed.data.prompt,
+    components,
+    ...(owner ? { owner } : {}),
+  });
+
   const useSse = wantsSseResponse(req, parsed.data.stream, options.forceSse);
 
   if (useSse) {
@@ -68,13 +117,8 @@ export async function handleAnalyzeRequest(
           const rawResult = await runAnalysis(parsed.data.prompt, {
             onStage: (stage) => send("stage", stage),
           });
-          const enrichedComponents = enrichAnalysisComponents(rawResult.components);
-          const persisted = await persistAnalyzedProject(runtime, {
-            projectId: parsed.data.projectId,
-            projectName: parsed.data.projectName,
-            prompt: parsed.data.prompt,
-            components: enrichedComponents,
-          });
+          const enrichedComponents = withPersistedIds(enrichAnalysisComponents(rawResult.components), rawResult.requestId);
+          const persisted = await persistAnalyzedProject(runtime, persistInput(enrichedComponents));
           const validated = analyzeResponseSchema.parse({
             ...rawResult,
             projectId: persisted.projectId,
@@ -86,6 +130,7 @@ export async function handleAnalyzeRequest(
         } catch (err) {
           send("error", {
             message: err instanceof Error ? err.message : String(err),
+            ...(err instanceof PersistenceError ? { code: err.code } : {}),
           });
         } finally {
           controller.close();
@@ -106,13 +151,8 @@ export async function handleAnalyzeRequest(
   try {
     const runtime = await getGovernanceRuntime().catch(() => null);
     const rawResult = await runAnalysis(parsed.data.prompt);
-    const enrichedComponents = enrichAnalysisComponents(rawResult.components);
-    const persisted = await persistAnalyzedProject(runtime, {
-      projectId: parsed.data.projectId,
-      projectName: parsed.data.projectName,
-      prompt: parsed.data.prompt,
-      components: enrichedComponents,
-    });
+    const enrichedComponents = withPersistedIds(enrichAnalysisComponents(rawResult.components), rawResult.requestId);
+    const persisted = await persistAnalyzedProject(runtime, persistInput(enrichedComponents));
     const validated = analyzeResponseSchema.parse({
       ...rawResult,
       projectId: persisted.projectId,
@@ -121,6 +161,15 @@ export async function handleAnalyzeRequest(
     });
     return NextResponse.json(validated);
   } catch (err) {
+    if (err instanceof PersistenceError) {
+      // Phase 7: database-mode persistence failures fail loudly (401 when a
+      // signed-in owner is required but missing, 500 for write failures) —
+      // never a silent local fallback behind a 200.
+      return NextResponse.json(
+        { error: "Persistence failed", code: err.code, detail: err.message },
+        { status: err.status },
+      );
+    }
     return NextResponse.json(
       {
         error: "Analysis failed",

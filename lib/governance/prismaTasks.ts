@@ -2,21 +2,35 @@
 //
 // The client is typed structurally (see `lib/audit/prismaStore.ts` for why): the
 // sandbox cannot run `prisma generate`. Field names match prisma/schema.prisma.
+//
+// Phase 7 defensive fallback: when Prisma mode is active but a task is not in
+// the database (e.g. it was analyzed while the database was down and only
+// reached `.governance/analyzed-tasks.json`), `findTask` checks the local
+// registry/demo catalog before returning `null`. This is the lookup half of
+// the `TASK_NOT_FOUND` root-cause fix: a store switch between analyze and
+// handoff/approve can no longer produce a spurious 404. The fallback is
+// logged as a warning and never overrides a database hit.
 
 import type { Actor } from "../auth/actor";
 import { normalizeRole } from "../auth/rbac";
 import type { PrismaLikeClient } from "../audit/prismaStore";
-import type { RiskLevel } from "../risk/types";
+import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
+import { findAnalyzedGovernanceTask, findDemoTask, updateAnalyzedTaskStatus } from "./demoCatalog";
 import type { DecisionTaskStatus, GovernanceTask, GovernanceTaskRepository, ResolvedActor } from "./tasks";
 
 interface PrismaTaskRow {
   id?: unknown;
   projectId?: unknown;
   title?: unknown;
+  category?: unknown;
   riskLevel?: unknown;
   riskScore?: unknown;
-  mitigations?: unknown;
+  status?: unknown;
+  dimensions?: unknown;
   reasoning?: unknown;
+  failureModes?: unknown;
+  mitigations?: unknown;
+  project?: { ownerId?: unknown } | null;
 }
 
 interface PrismaUserRow {
@@ -61,24 +75,78 @@ export function parseMitigations(value: unknown): string[] {
 
 export function createPrismaTaskRepository(
   client: PrismaLikeClient,
+  env: NodeJS.ProcessEnv = process.env,
 ): GovernanceTaskRepository & { prismaClient: PrismaLikeClient } {
+  function localFallback(taskId: string, reason: string): GovernanceTask | null {
+    const fallback = findAnalyzedGovernanceTask(taskId, env) ?? findDemoTask(taskId);
+    if (!fallback) return null;
+    console.warn(
+      `[governance] task "${taskId}" not found via Prisma (${reason}); using the local registry fallback (project=${
+        fallback.projectId ?? "unknown"
+      }).`,
+    );
+    return fallback;
+  }
+
   return {
     kind: "database",
     prismaClient: client,
 
     async findTask(taskId: string): Promise<GovernanceTask | null> {
-      const row = (await client.taskComponent.findUnique({ where: { id: taskId } })) as PrismaTaskRow | null;
-      if (!row || typeof row.id !== "string") return null;
+      let row: PrismaTaskRow | null = null;
+      try {
+        row = (await client.taskComponent.findUnique({
+          where: { id: taskId },
+          include: { project: { select: { ownerId: true } } },
+        })) as PrismaTaskRow | null;
+      } catch (error) {
+        return localFallback(taskId, `database lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (!row || typeof row.id !== "string") {
+        return localFallback(taskId, "no TaskComponent row exists");
+      }
       const title = typeof row.title === "string" ? row.title : row.id;
+      const mitigations = parseMitigations(row.mitigations);
+      // Rich detail (prompt text, blast radius, …) is not fully stored in
+      // TaskComponent; when a local copy exists, use it to fill the gaps —
+      // the database row remains authoritative for tier/score/status.
+      const detail = findAnalyzedGovernanceTask(taskId, env) ?? findDemoTask(taskId);
+      const projectOwnerId =
+        row.project && typeof row.project.ownerId === "string" ? row.project.ownerId : undefined;
       return {
         id: row.id,
-        projectId: typeof row.projectId === "string" ? row.projectId : null,
+        projectId: typeof row.projectId === "string" ? row.projectId : (detail?.projectId ?? null),
         title,
-        prompt: title,
-        riskLevel: isRiskLevel(row.riskLevel) ? row.riskLevel : "HIGH",
-        riskScore: typeof row.riskScore === "number" ? row.riskScore : 0,
-        recommendedMitigations: parseMitigations(row.mitigations),
+        prompt: detail?.prompt ?? title,
+        riskLevel: isRiskLevel(row.riskLevel) ? row.riskLevel : (detail?.riskLevel ?? "HIGH"),
+        riskScore: typeof row.riskScore === "number" ? row.riskScore : (detail?.riskScore ?? 0),
+        recommendedMitigations: mitigations.length > 0 ? mitigations : (detail?.recommendedMitigations ?? []),
         source: "database",
+        ...(projectOwnerId ? { ownerId: projectOwnerId } : detail?.ownerId ? { ownerId: detail.ownerId } : {}),
+        ...(detail?.ownerEmail ? { ownerEmail: detail.ownerEmail } : {}),
+        ...(typeof row.status === "string" ? { status: row.status } : detail?.status ? { status: detail.status } : {}),
+        ...(typeof row.category === "string"
+          ? { category: row.category as ComponentCategory }
+          : detail?.category
+            ? { category: detail.category }
+            : {}),
+        ...(typeof row.reasoning === "string" ? { whyRisky: row.reasoning } : detail?.whyRisky ? { whyRisky: detail.whyRisky } : {}),
+        ...(typeof row.failureModes === "string"
+          ? { whatCouldGoWrong: row.failureModes }
+          : detail?.whatCouldGoWrong
+            ? { whatCouldGoWrong: detail.whatCouldGoWrong }
+            : {}),
+        ...(detail?.blastRadius ? { blastRadius: detail.blastRadius } : {}),
+        ...(detail?.blastRadiusScore !== undefined ? { blastRadiusScore: detail.blastRadiusScore } : {}),
+        ...(detail?.affectedLayers ? { affectedLayers: [...detail.affectedLayers] } : {}),
+        ...(row.dimensions && typeof row.dimensions === "object"
+          ? { riskDimensions: row.dimensions as RiskDimensions }
+          : detail?.riskDimensions
+            ? { riskDimensions: { ...detail.riskDimensions } }
+            : {}),
+        ...(detail?.recommendedAction ? { recommendedAction: detail.recommendedAction } : {}),
+        ...(detail?.potentialConsequences ? { potentialConsequences: [...detail.potentialConsequences] } : {}),
+        ...(detail?.domain ? { domain: detail.domain } : {}),
       };
     },
 
@@ -97,12 +165,17 @@ export function createPrismaTaskRepository(
     },
 
     async setTaskStatus(taskId: string, status: DecisionTaskStatus): Promise<boolean> {
+      let updated = false;
       try {
         await client.taskComponent.update({ where: { id: taskId }, data: { status } });
-        return true;
+        updated = true;
       } catch {
-        return false;
+        updated = false;
       }
+      // Keep the defensive local copy in sync so a later fallback lookup
+      // reports the same status the database would have.
+      const localUpdated = updateAnalyzedTaskStatus(taskId, status, env);
+      return updated || localUpdated;
     },
   };
 }

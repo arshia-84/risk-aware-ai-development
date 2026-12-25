@@ -204,6 +204,8 @@ export async function recordDecision(input: ApprovalInput, deps: ApprovalDeps): 
     taskId: task.id,
     projectId: task.projectId,
     actorId: resolved.id,
+    // Phase 7: persisted as `ApprovalAuditLog.actorUserId` in Prisma mode.
+    actorUserId: resolved.id,
     actorEmail: resolved.email,
     role: resolved.role,
     decision: input.decision,

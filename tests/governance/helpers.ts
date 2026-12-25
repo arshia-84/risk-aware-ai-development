@@ -3,6 +3,7 @@ import { chainEntry } from "@lib/audit/hashChain";
 import { InMemoryAuditLedgerStore } from "@lib/audit/store";
 import type { AuditDecision, AuditEntry, AuditEntryDraft, AuditRiskSnapshot } from "@lib/audit/types";
 import type { DecisionSideEffects, SideEffectReport } from "@lib/governance/approvalService";
+import { createLocalProjectRepository, type GovernanceProjectRepository } from "@lib/governance/projects";
 import type { GovernanceRuntime } from "@lib/governance/runtime";
 import { DemoTaskRepository, type GovernanceTask, type GovernanceTaskRepository } from "@lib/governance/tasks";
 
@@ -16,13 +17,18 @@ export function stubSideEffects(report: SideEffectReport = TEST_SIDE_EFFECTS): D
   return async () => report;
 }
 
-export function createTestRuntime(options: { sideEffects?: DecisionSideEffects; tasks?: GovernanceTaskRepository } = {}): GovernanceRuntime {
+export function createTestRuntime(options: { sideEffects?: DecisionSideEffects; tasks?: GovernanceTaskRepository; projects?: GovernanceProjectRepository; env?: NodeJS.ProcessEnv } = {}): GovernanceRuntime {
   const ledger = new InMemoryAuditLedgerStore();
   return {
     tasks: options.tasks ?? new DemoTaskRepository(),
     ledger,
     sideEffects: options.sideEffects ?? stubSideEffects(),
     mode: "local-memory",
+    // Phase 7: an isolated in-memory local project repository (honours an
+    // explicit env, otherwise forces memory mode over whatever the shell has).
+    projects:
+      options.projects ??
+      createLocalProjectRepository({ env: options.env ?? { ...process.env, GOVERNANCE_AUDIT_STORE: "memory" } }),
     info: () => ({ mode: "local-memory", ledger: ledger.info, taskSource: "demo-catalog", note: "test runtime" }),
   };
 }
