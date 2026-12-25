@@ -1,17 +1,40 @@
-// Persistence bridge for `POST /api/projects/analyze`.
+// Persistence bridge for `POST /api/projects/analyze` (Phase 7 rewrite).
 //
-// When PostgreSQL/Prisma is reachable (`runtime.mode === "prisma"`), creates or
-// updates `Project` and `TaskComponent` rows in PostgreSQL.
+// Root cause of the old `TASK_NOT_FOUND` bug: the previous implementation
+// upserted the `Project` with a hard-coded `ownerId: "system-owner"`, which
+// violates the `Project.ownerId -> User.id` foreign key in a real database.
+// The write threw, the catch block silently fell back to the in-memory
+// registry, and every later Prisma-mode lookup (`findTask`) missed —
+// surfacing as 404 `TASK_NOT_FOUND` on handoff/approve even though analysis
+// had returned 200.
 //
-// Otherwise (local/sandbox mode), registers every analyzed component into the
-// local analyzed task registry under `projectId` (default: `demo-project`) so
-// `POST /api/tasks/[id]/approve`, `POST /api/tasks/[id]/reject`,
-// `POST /api/tasks/[id]/execute`, and `POST /api/vcs/pull-request` can operate
-// on real analyzed tasks without needing a database.
+// The fixed contract:
+//
+//   * Database mode (`DATABASE_URL` set, or a Prisma governance runtime):
+//     the analysis MUST persist a `Project` + `TaskComponent` rows owned by
+//     the logged-in user (`input.owner`). Any failure — no owner, no Prisma
+//     client, database unavailable, write error — throws `PersistenceError`
+//     and the request fails loudly. There is deliberately NO silent fallback
+//     to the local registry here.
+//   * Local mode (no `DATABASE_URL`): tasks are registered in the analyzed
+//     task registry and the project metadata in `.governance/projects.json`,
+//     both under the signed-in owner when a session exists, so the data
+//     survives restarts (see `demoCatalog.loadAnalyzedTasksFromDisk`).
+//
+// After a successful database write the tasks are also mirrored into the
+// local registry (best-effort, warned on failure) purely as a defensive
+// fallback copy: `findTask` consults it only when the database has no row.
 
+import { randomBytes } from "node:crypto";
 import type { PrismaLikeClient } from "../audit/prismaStore";
 import type { AnalyzedComponent } from "../risk/types";
 import { DEMO_PROJECT_ID, registerAnalyzedGovernanceTasks, type StoredTaskDetail } from "./demoCatalog";
+import {
+  createLocalProjectRepository,
+  createPrismaProjectRepository,
+  type GovernanceProjectRepository,
+  type ProjectOwnerRef,
+} from "./projects";
 import type { GovernanceRuntime } from "./runtime";
 
 export interface PersistAnalysisInput {
@@ -19,6 +42,8 @@ export interface PersistAnalysisInput {
   projectName?: string;
   prompt: string;
   components: readonly AnalyzedComponent[];
+  /** The logged-in user the new project is owned by (required in DB mode). */
+  owner?: ProjectOwnerRef;
 }
 
 export interface PersistAnalysisOutcome {
@@ -26,16 +51,42 @@ export interface PersistAnalysisOutcome {
   persisted: "database" | "local-registry" | "none";
 }
 
+/** Loud persistence failure: mapped onto the analyze response by the route. */
+export class PersistenceError extends Error {
+  readonly status: 401 | 500;
+  readonly code: "AUTH_REQUIRED" | "PERSISTENCE_FAILED";
+
+  constructor(status: 401 | 500, code: PersistenceError["code"], message: string) {
+    super(message);
+    this.name = "PersistenceError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+let projectCounter = 0;
+
+export function generateProjectId(now: Date = new Date()): string {
+  projectCounter = (projectCounter + 1) % 0xffff;
+  return `proj_${now.getTime().toString(36)}${projectCounter.toString(36).padStart(3, "0")}${randomBytes(4).toString("hex")}`;
+}
+
+export function isDatabaseConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.DATABASE_URL?.trim());
+}
+
 export function toStoredTaskDetail(
   component: AnalyzedComponent,
   projectId: string,
   prompt: string,
   source: "database" | "demo-catalog",
+  owner?: ProjectOwnerRef,
 ): StoredTaskDetail {
   const mitigations =
     component.recommendedMitigations && component.recommendedMitigations.length > 0
       ? [...component.recommendedMitigations]
       : ["Input validation & boundary enforcement", "Security review & test verification"];
+  const now = new Date().toISOString();
 
   return {
     id: component.id,
@@ -46,6 +97,10 @@ export function toStoredTaskDetail(
     riskScore: component.riskScore,
     recommendedMitigations: mitigations,
     source,
+    status: component.riskLevel === "HIGH" ? "BLOCKED_APPROVAL" : "PENDING",
+    ...(owner ? { ownerId: owner.id, ownerEmail: owner.email } : {}),
+    createdAt: now,
+    updatedAt: now,
     domain: component.domain,
     category: component.category,
     whyRisky: component.whyRisky,
@@ -59,78 +114,109 @@ export function toStoredTaskDetail(
   };
 }
 
+function prismaClientFromRuntime(runtime: GovernanceRuntime | null): PrismaLikeClient | null {
+  if (!runtime) return null;
+  const candidate = (runtime.tasks as unknown as { prismaClient?: PrismaLikeClient }).prismaClient;
+  return candidate ?? null;
+}
+
 export async function persistAnalyzedProject(
   runtime: GovernanceRuntime | null,
   input: PersistAnalysisInput,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<PersistAnalysisOutcome> {
-  const projectId = input.projectId?.trim() || DEMO_PROJECT_ID;
+  const owner = input.owner;
+  // A signed-in owner with no explicit project id gets a fresh project per
+  // analysis (the `/dashboard/new` flow). Legacy unauthenticated local calls
+  // keep the historical `demo-project` default.
+  const projectId = input.projectId?.trim() || (owner ? generateProjectId() : DEMO_PROJECT_ID);
   const projectName = input.projectName?.trim() || "Risk-Aware Project";
+  const databaseMode = runtime?.mode === "prisma" || isDatabaseConfigured(env);
 
-  if (runtime?.mode === "prisma") {
-    const prismaClient = (runtime.tasks as unknown as { prismaClient?: PrismaLikeClient }).prismaClient;
-    if (prismaClient?.project?.upsert && prismaClient.taskComponent?.upsert) {
-      const upsertProject = prismaClient.project.upsert.bind(prismaClient.project);
-      const upsertTask = prismaClient.taskComponent.upsert.bind(prismaClient.taskComponent);
-      try {
-        await upsertProject({
-          where: { id: projectId },
-          update: { name: projectName, description: input.prompt },
-          create: {
-            id: projectId,
-            name: projectName,
-            description: input.prompt,
-            overallRiskScore: Math.round(
-              input.components.reduce((acc, c) => Math.max(acc, c.riskScore), 0),
-            ),
-            status: "ACTIVE",
-            ownerId: "system-owner",
-          },
-        });
-
-        for (const component of input.components) {
-          const taskStatus = component.riskLevel === "HIGH" ? "BLOCKED_APPROVAL" : "PENDING";
-          const mitigations = JSON.stringify(component.recommendedMitigations ?? []);
-          await upsertTask({
-            where: { id: component.id },
-            update: {
-              projectId,
-              title: component.title,
-              category: component.category ?? component.domain,
-              riskLevel: component.riskLevel,
-              riskScore: Math.round(component.riskScore),
-              status: taskStatus,
-              dimensions: component.riskDimensions,
-              reasoning: component.whyRisky,
-              failureModes: component.whatCouldGoWrong,
-              mitigations,
-            },
-            create: {
-              id: component.id,
-              projectId,
-              title: component.title,
-              category: component.category ?? component.domain,
-              riskLevel: component.riskLevel,
-              riskScore: Math.round(component.riskScore),
-              status: taskStatus,
-              dimensions: component.riskDimensions,
-              reasoning: component.whyRisky,
-              failureModes: component.whatCouldGoWrong,
-              mitigations,
-            },
-          });
-        }
-
-        return { projectId, persisted: "database" };
-      } catch {
-        // Fall through to local registry if DB schema/owner constraints fail.
-      }
+  if (databaseMode) {
+    if (!owner?.id) {
+      throw new PersistenceError(
+        401,
+        "AUTH_REQUIRED",
+        "Database mode requires a signed-in user: analyzed projects are persisted under the logged-in owner's id. Sign in and retry the analysis.",
+      );
     }
+    if (runtime?.mode !== "prisma") {
+      throw new PersistenceError(
+        500,
+        "PERSISTENCE_FAILED",
+        "DATABASE_URL is configured but PostgreSQL/Prisma is unavailable, so the analysis cannot be persisted to the database. Refusing to silently fall back to the local registry in database mode — start the database, or unset DATABASE_URL to run with the local file store.",
+      );
+    }
+
+    const storedTasks = input.components.map((component) =>
+      toStoredTaskDetail(component, projectId, input.prompt, "database", owner),
+    );
+
+    let repository: GovernanceProjectRepository;
+    if (runtime.projects) {
+      repository = runtime.projects;
+    } else {
+      const client = prismaClientFromRuntime(runtime);
+      if (!client) {
+        throw new PersistenceError(
+          500,
+          "PERSISTENCE_FAILED",
+          "Database mode is active but no Prisma client is available (was `prisma generate` run?), so the analysis cannot be persisted. Refusing to fall back to the local registry.",
+        );
+      }
+      repository = createPrismaProjectRepository(client, {
+        fallback: createLocalProjectRepository({ env }),
+        env,
+      });
+    }
+
+    try {
+      await repository.upsertFromAnalysis({
+        projectId,
+        projectName,
+        description: input.prompt,
+        owner,
+        tasks: storedTasks,
+      });
+    } catch (error) {
+      throw new PersistenceError(
+        500,
+        "PERSISTENCE_FAILED",
+        `Failed to persist the analyzed project to the database: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    // Defensive mirror only AFTER the authoritative write succeeded.
+    try {
+      registerAnalyzedGovernanceTasks(storedTasks, env);
+    } catch (error) {
+      console.warn(
+        `[persist] database write succeeded but mirroring tasks to the local registry failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    return { projectId, persisted: "database" };
   }
 
+  // Local mode: registry + projects.json, owned by the session user when known.
   const storedTasks = input.components.map((component) =>
-    toStoredTaskDetail(component, projectId, input.prompt, "demo-catalog"),
+    toStoredTaskDetail(component, projectId, input.prompt, "demo-catalog", owner),
   );
-  registerAnalyzedGovernanceTasks(storedTasks, env);
+  const repository = runtime?.projects ?? createLocalProjectRepository({ env });
+  // A runtime injected with a Prisma-mode project repository but a local task
+  // mode (test doubles) must still write locally; the mode check above has
+  // already excluded real Prisma runtimes, so prefer the local repository
+  // whenever the injected one is not a local kind.
+  const localRepository =
+    repository.kind === "database" ? createLocalProjectRepository({ env }) : repository;
+  await localRepository.upsertFromAnalysis({
+    projectId,
+    projectName,
+    description: input.prompt,
+    owner,
+    tasks: storedTasks,
+  });
   return { projectId, persisted: "local-registry" };
 }

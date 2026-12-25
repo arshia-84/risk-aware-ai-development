@@ -1,5 +1,7 @@
-// Seed script (Phase 6): one admin and one security reviewer, each with a bcrypt
-// password hash, plus the sample project. Sign-in uses these accounts.
+// Seed script (Phase 6 + 7): one admin and one security reviewer, each with a
+// bcrypt password hash, plus one demo Project per seeded user (Phase 7) with a
+// few TaskComponents each, so `/dashboard` is not empty on first run.
+// Sign-in uses these accounts.
 //
 // !!! DEV-ONLY DEFAULT PASSWORDS !!!
 //   admin@example.com     Admin-dev-2026!     (role: admin)
@@ -69,10 +71,84 @@ async function main() {
     },
   });
 
-  // One sample project (spec task 01).
-  const project = await prisma.project.upsert({
+  // Phase 7: one demo project per seeded user, each with a few task
+  // components (one per risk tier) so the dashboard and the handoff flow
+  // have data on first run. Task ids are deterministic and prefixed per
+  // project so re-running the seed is idempotent.
+  const seedComponents = (projectId: string, prefix: string) => [
+    {
+      id: `${prefix}-authentication`,
+      projectId,
+      title: "Authentication",
+      category: "SECURITY",
+      riskLevel: "HIGH" as const,
+      riskScore: 88,
+      status: "BLOCKED_APPROVAL" as const,
+      dimensions: {
+        dataSensitivity: 75,
+        authAuthzImpact: 92,
+        financialBillingExposure: 20,
+        infraSchemaMutation: 45,
+        externalApiBlastRadius: 40,
+      },
+      reasoning:
+        "Auth flaws compromise every user account simultaneously; AI-generated token or cookie logic carries high cryptographic risk.",
+      failureModes: "Weak session TTLs, missing HttpOnly/SameSite flags, or broken refresh-token rotation.",
+      mitigations: JSON.stringify([
+        "Argon2id/bcrypt hashing & short-lived access tokens",
+        "HttpOnly, Secure, SameSite=Lax cookies + MFA review",
+      ]),
+    },
+    {
+      id: `${prefix}-profile-crud`,
+      projectId,
+      title: "Profile CRUD",
+      category: "CRUD",
+      riskLevel: "MEDIUM" as const,
+      riskScore: 57,
+      status: "PENDING" as const,
+      dimensions: {
+        dataSensitivity: 55,
+        authAuthzImpact: 60,
+        financialBillingExposure: 10,
+        infraSchemaMutation: 35,
+        externalApiBlastRadius: 30,
+      },
+      reasoning: "Profile endpoints expose user data behind authorization checks that must be verified per route.",
+      failureModes: "IDOR on profile update/delete, or missing input validation on profile fields.",
+      mitigations: JSON.stringify([
+        "Rate limiting",
+        "Input validation & boundary enforcement",
+        "Centralized permission matrix + IDOR test suite",
+      ]),
+    },
+    {
+      id: `${prefix}-docs-page`,
+      projectId,
+      title: "Docs page",
+      category: "UI",
+      riskLevel: "LOW" as const,
+      riskScore: 18,
+      status: "PENDING" as const,
+      dimensions: {
+        dataSensitivity: 5,
+        authAuthzImpact: 10,
+        financialBillingExposure: 0,
+        infraSchemaMutation: 15,
+        externalApiBlastRadius: 25,
+      },
+      reasoning: "Static documentation page with no user data or privileged behavior.",
+      failureModes: "Accidentally publishing internal endpoint details in the public docs.",
+      mitigations: JSON.stringify(["Input validation & boundary enforcement"]),
+    },
+  ];
+
+  const adminProject = await prisma.project.upsert({
     where: { id: "seed-project-1" },
-    update: {},
+    update: {
+      name: "Sample Project Management App",
+      description: "Seed project used for local development of the Risk-Aware AI Development MVP.",
+    },
     create: {
       id: "seed-project-1",
       name: "Sample Project Management App",
@@ -81,10 +157,35 @@ async function main() {
     },
   });
 
+  const reviewerProject = await prisma.project.upsert({
+    where: { id: "seed-project-2" },
+    update: {
+      name: "Security Review Workspace",
+      description: "Seed project for the security reviewer account, used to exercise the Human Approval Gate.",
+    },
+    create: {
+      id: "seed-project-2",
+      name: "Security Review Workspace",
+      description: "Seed project for the security reviewer account, used to exercise the Human Approval Gate.",
+      ownerId: reviewer.id,
+    },
+  });
+
+  for (const component of [
+    ...seedComponents(adminProject.id, "seed-admin"),
+    ...seedComponents(reviewerProject.id, "seed-reviewer"),
+  ]) {
+    await prisma.taskComponent.upsert({
+      where: { id: component.id },
+      update: component,
+      create: component,
+    });
+  }
+
   console.log("Seed complete:", {
     admin: admin.id,
     reviewer: reviewer.id,
-    project: project.id,
+    projects: [adminProject.id, reviewerProject.id],
   });
 }
 

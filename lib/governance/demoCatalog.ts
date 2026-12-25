@@ -12,6 +12,13 @@
 // Analyzed tasks are kept on `globalThis` (shared across Next.js route chunks)
 // and persisted best-effort to `.governance/analyzed-tasks.json` when
 // `GOVERNANCE_AUDIT_STORE !== "memory"` (matching `FileAuditLedgerStore`).
+//
+// Phase 7 (TASK_NOT_FOUND root-cause fix): the registry is hydrated from that
+// JSON file at server startup (`loadAnalyzedTasksFromDisk`, called by
+// `createGovernanceRuntime`) and lazily on first lookup, so a process restart
+// in no-DB mode does not lose previously analyzed tasks. Previously the
+// in-memory map was only repopulated opportunistically, and a restart (or a
+// cleared map) made `findTask` miss tasks that were safe on disk.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -23,6 +30,13 @@ import type { GovernanceTask } from "./tasks";
 export const DEMO_PROJECT_ID = "demo-project";
 
 export interface StoredTaskDetail extends GovernanceTask {
+  /** Phase 7: owning user of the project this task was analyzed under. */
+  ownerId?: string;
+  ownerEmail?: string;
+  /** Phase 7: persisted task status (PENDING, BLOCKED_APPROVAL, APPROVED, …). */
+  status?: string;
+  createdAt?: string;
+  updatedAt?: string;
   domain?: string;
   category?: ComponentCategory;
   whyRisky?: string;
@@ -165,6 +179,11 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
           ? candidate.recommendedMitigations.filter((m): m is string => typeof m === "string")
           : [],
         source: (candidate.source as TaskDataSource) ?? "demo-catalog",
+        ownerId: typeof candidate.ownerId === "string" ? candidate.ownerId : undefined,
+        ownerEmail: typeof candidate.ownerEmail === "string" ? candidate.ownerEmail : undefined,
+        status: typeof candidate.status === "string" ? candidate.status : undefined,
+        createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : undefined,
+        updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : undefined,
         domain: typeof candidate.domain === "string" ? candidate.domain : undefined,
         category: candidate.category,
         whyRisky: typeof candidate.whyRisky === "string" ? candidate.whyRisky : undefined,
@@ -229,6 +248,65 @@ export function clearAnalyzedGovernanceTasks(resetDisk = false, env: NodeJS.Proc
   }
 }
 
+/**
+ * Phase 7: (re)hydrate the in-memory registry from
+ * `.governance/analyzed-tasks.json`. Called at server startup by
+ * `createGovernanceRuntime` (both local and Prisma modes, so the defensive
+ * fallback lookup is ready before the first request) and by tests simulating
+ * a restart. Returns the number of tasks now in the registry.
+ */
+export function loadAnalyzedTasksFromDisk(env: NodeJS.ProcessEnv = process.env): number {
+  loadedFromDiskForPath = null;
+  ensureLoadedFromDisk(env);
+  return getRegistryMap().size;
+}
+
+function cloneStoredTask(task: StoredTaskDetail): StoredTaskDetail {
+  return {
+    ...task,
+    recommendedMitigations: [...task.recommendedMitigations],
+    ...(task.affectedLayers ? { affectedLayers: [...task.affectedLayers] } : {}),
+    ...(task.potentialConsequences ? { potentialConsequences: [...task.potentialConsequences] } : {}),
+    ...(task.riskDimensions ? { riskDimensions: { ...task.riskDimensions } } : {}),
+  };
+}
+
+/** Every analyzed task currently in the registry (loading from disk first). */
+export function listAnalyzedGovernanceTasks(env: NodeJS.ProcessEnv = process.env): StoredTaskDetail[] {
+  ensureLoadedFromDisk(env);
+  return [...getRegistryMap().values()].map(cloneStoredTask);
+}
+
+/** Updates + persists the status of an analyzed task. `false` when unknown. */
+export function updateAnalyzedTaskStatus(
+  taskId: string,
+  status: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  ensureLoadedFromDisk(env);
+  const map = getRegistryMap();
+  const existing = map.get(taskId);
+  if (!existing) return false;
+  map.set(taskId, { ...existing, status, updatedAt: new Date().toISOString() });
+  persistRegistryToDisk(env);
+  return true;
+}
+
+/** Removes every analyzed task of a project (project deletion, local mode). */
+export function removeAnalyzedTasksByProject(projectId: string, env: NodeJS.ProcessEnv = process.env): number {
+  ensureLoadedFromDisk(env);
+  const map = getRegistryMap();
+  let removed = 0;
+  for (const [taskId, task] of map) {
+    if (task.projectId === projectId) {
+      map.delete(taskId);
+      removed += 1;
+    }
+  }
+  if (removed > 0) persistRegistryToDisk(env);
+  return removed;
+}
+
 export function findDemoTask(taskId: string): StoredTaskDetail | null {
   return DEMO_TASKS.find((task) => task.id === taskId) ?? null;
 }
@@ -239,7 +317,7 @@ export function findAnalyzedGovernanceTask(
 ): StoredTaskDetail | null {
   ensureLoadedFromDisk(env);
   const found = getRegistryMap().get(taskId);
-  return found ? { ...found, recommendedMitigations: [...found.recommendedMitigations] } : null;
+  return found ? cloneStoredTask(found) : null;
 }
 
 export function findStoredTaskDetail(

@@ -31,6 +31,13 @@ export interface AuditEntry {
   taskId: string;
   projectId: string | null;
   actorId: string;
+  /**
+   * Phase 7: the acting `User` id (`ApprovalAuditLog.actorUserId`). Always
+   * equals `actorId` for entries written by the approval service; optional
+   * in the type so pre-Phase-7 ledger entries (which only have `actorId`)
+   * still verify. Readers use `actorUserId ?? actorId`.
+   */
+  actorUserId?: string;
   actorEmail: string;
   role: Role;
   decision: AuditDecision;

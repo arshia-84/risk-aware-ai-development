@@ -7,16 +7,21 @@
 //   ?format=json (default) | csv
 //   Accept: text/csv also selects CSV.
 //
-// Authorization: `security_reviewer` or `admin` — the audit trail contains
-// reviewer identities and security posture. All roles authenticate first, so an
-// anonymous caller gets 401 rather than 403.
+// Authorization (Phase 7): `security_reviewer`/`admin` may export any
+// project's ledger; a developer may export only their OWN project's ledger
+// ("scoped to the project owner"). The trail contains reviewer identities
+// and security posture, so non-owner developers still get 403. All roles
+// authenticate first, so an anonymous caller gets 401 rather than 403.
+// Projects with no owner record (legacy demo catalog) fall back to the role
+// check alone, preserving the Phase 3–6 behaviour.
 
 import { NextResponse } from "next/server";
 import { resolveActor } from "@lib/auth/actor";
 import { authorizeAuditExport } from "@lib/auth/rbac";
 import { auditReportToCsv, buildAuditReport } from "@lib/governance/auditReport";
+import { matchesOwner } from "@lib/governance/projects";
 import { auditFormatSchema } from "@lib/governance/requestSchema";
-import { getGovernanceRuntime } from "@lib/governance/runtime";
+import { getGovernanceRuntime, resolveProjectRepository } from "@lib/governance/runtime";
 import { jsonError } from "@lib/security/http";
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 import { z } from "zod";
@@ -42,8 +47,16 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     return NextResponse.json({ error: actor.message, code: actor.code }, { status: actor.status });
   }
 
+  const runtime = await getGovernanceRuntime();
+  const project = await resolveProjectRepository(runtime)
+    .getById(id)
+    .catch(() => null);
+  const isProjectOwner = project
+    ? matchesOwner(project.ownerId, project.ownerEmail, { id: actor.actor.id, email: actor.actor.email })
+    : false;
+
   const authorization = authorizeAuditExport(actor.actor.role);
-  if (!authorization.allowed) {
+  if (!authorization.allowed && !isProjectOwner) {
     return NextResponse.json(
       { error: authorization.reason, code: "FORBIDDEN", requiredRoles: authorization.requiredRoles },
       { status: 403 },
@@ -59,8 +72,6 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   if (!parsedFormat.success) {
     return NextResponse.json({ error: "format must be json or csv" }, { status: 400 });
   }
-
-  const runtime = await getGovernanceRuntime();
 
   try {
     const entries = await runtime.ledger.listByProject(id);
