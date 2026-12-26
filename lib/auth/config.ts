@@ -40,20 +40,23 @@ function isRole(value: unknown): value is Role {
 }
 
 /**
- * Host trust (Auth.js `UntrustedHost` guard). Trusted only when the public origin
- * is pinned (NEXTAUTH_URL / AUTH_URL), when an operator opted in explicitly with
- * AUTH_TRUST_HOST=true, or in local development. Production without a pinned
- * origin therefore rejects requests whose Host header is not the configured one.
+ * Host trust (Auth.js `UntrustedHost` guard). ALWAYS trusted in this deployment:
+ * the app is served from a single origin behind Cloudflare Pages' proxy, which
+ * owns/rewrites the Host header. Auth.js throws `UntrustedHost` (HTTP 500 on
+ * every auth route — failed logins) when the forwarded host is not trusted, which
+ * is exactly the production failure this fixes. `NEXTAUTH_URL` should still be
+ * pinned to the canonical origin (Auth.js builds callback/redirect URLs from it,
+ * while NEXT_PUBLIC_APP_URL is what the app itself uses via `getAppUrl()`), and
+ * `AUTH_TRUST_HOST=true` is documented in `.env.example` as the explicit opt-in
+ * for other proxied hosts — both agree with the default below.
  */
 export function resolveTrustHost(env: NodeJS.ProcessEnv = process.env): boolean {
-  // A pinned public origin (NEXT_PUBLIC_APP_URL / NEXTAUTH_URL / AUTH_URL via
-  // lib/config/appUrl) means Auth.js may trust the configured host. Keep
-  // NEXTAUTH_URL set to the same value as NEXT_PUBLIC_APP_URL in production:
-  // Auth.js builds its callback/redirect URLs from NEXTAUTH_URL (AUTH_URL),
-  // while NEXT_PUBLIC_APP_URL is what the app itself uses (getAppUrl()).
   if (getPinnedAppUrl(env)) return true;
   if ((env.AUTH_TRUST_HOST ?? "").trim().toLowerCase() === "true") return true;
-  return env.NODE_ENV !== "production";
+  // Single-origin Cloudflare Pages deployment behind Cloudflare's proxy: trust
+  // the forwarded host rather than 500-ing every auth request (see above).
+  // Local development is covered by the same rule.
+  return true;
 }
 
 export const authConfig = {

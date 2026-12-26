@@ -19,7 +19,6 @@ import { getGovernanceRuntime } from "@lib/governance/runtime";
 import { getRateLimitConfig } from "@lib/security/rateLimit";
 
 export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 type RedisHealth = "ok" | "error" | "not_configured";
 

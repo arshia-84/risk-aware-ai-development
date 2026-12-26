@@ -16,7 +16,6 @@ import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLim
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 const taskIdParamSchema = z.string().trim().min(1).max(200);
 

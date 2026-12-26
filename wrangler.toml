@@ -1,0 +1,21 @@
+# Cloudflare Pages configuration (see DEPLOYMENT.md, "Option C — Cloudflare
+# Pages + Neon").
+#
+# Build command (Pages dashboard, or `npm run build:cloudflare` locally):
+#   npx prisma generate && npx @cloudflare/next-on-pages
+# Output directory: .vercel/output/static (pages_build_output_dir below).
+#
+# Secrets (DATABASE_URL, NEXTAUTH_SECRET, OPENAI_API_KEY, ...) are set in the
+# dashboard under Settings -> Environment variables, or with
+# `wrangler pages secret put`. Never commit real values here. DIRECT_URL is
+# intentionally absent: migrations run locally against the direct (unpooled)
+# Neon endpoint (see DEPLOYMENT.md). NODE_VERSION=22 is set as a build
+# environment variable in the dashboard.
+
+name = "risk-aware-ai-development"
+compatibility_date = "2025-06-01"
+# nodejs_compat: provides the Node.js APIs the Edge build still touches
+# (e.g. node:fs imports in the local-fallback stores, process.env) on
+# Cloudflare's runtime. Requires compatibility_date >= 2024-09-23.
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = ".vercel/output/static"

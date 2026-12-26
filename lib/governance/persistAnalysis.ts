@@ -25,7 +25,7 @@
 // local registry (best-effort, warned on failure) purely as a defensive
 // fallback copy: `findTask` consults it only when the database has no row.
 
-import { randomBytes } from "node:crypto";
+import { randomHex } from "../crypto/randomHex";
 import type { PrismaLikeClient } from "../audit/prismaStore";
 import type { AnalyzedComponent } from "../risk/types";
 import { DEMO_PROJECT_ID, registerAnalyzedGovernanceTasks, type StoredTaskDetail } from "./demoCatalog";
@@ -68,7 +68,7 @@ let projectCounter = 0;
 
 export function generateProjectId(now: Date = new Date()): string {
   projectCounter = (projectCounter + 1) % 0xffff;
-  return `proj_${now.getTime().toString(36)}${projectCounter.toString(36).padStart(3, "0")}${randomBytes(4).toString("hex")}`;
+  return `proj_${now.getTime().toString(36)}${projectCounter.toString(36).padStart(3, "0")}${randomHex(4)}`;
 }
 
 export function isDatabaseConfigured(env: NodeJS.ProcessEnv = process.env): boolean {

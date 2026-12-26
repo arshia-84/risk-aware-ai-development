@@ -17,7 +17,7 @@
 // Production without NEXTAUTH_SECRET/AUTH_SECRET fails closed with 501
 // AUTH_NOT_CONFIGURED: sessions cannot be verified, so no request is trusted.
 
-import { createHash } from "node:crypto";
+import { sha256Hex } from "../crypto/sha256";
 import { normalizeRole, ROLES, type Role } from "./rbac";
 import { readSessionActor, type SessionActor } from "./session";
 
@@ -60,7 +60,7 @@ export function isDevImpersonationEnabled(env: NodeJS.ProcessEnv = process.env):
 }
 
 function stableActorId(email: string): string {
-  return `actor_${createHash("sha256").update(email.toLowerCase()).digest("hex").slice(0, 24)}`;
+  return `actor_${sha256Hex(email.toLowerCase()).slice(0, 24)}`;
 }
 
 async function readSessionSafely(): Promise<SessionActor | null> {

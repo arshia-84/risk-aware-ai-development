@@ -11,7 +11,7 @@
 // The service is pure orchestration over injected dependencies, so the tests
 // exercise the real rules without a database, Redis, or Next.js runtime.
 
-import { randomBytes } from "node:crypto";
+import { randomHex } from "../crypto/randomHex";
 import type { AuditLedgerStore } from "../audit/store";
 import { verifyChain, type ChainVerification } from "../audit/hashChain";
 import type { AuditDecision, AuditEntry, AuditEntryDraft, AuditRiskSnapshot } from "../audit/types";
@@ -86,7 +86,7 @@ let entryCounter = 0;
  * in-process counter, random suffix. Keeps ledger ordering stable when several
  * decisions land in the same millisecond.
  */
-export function createEntryId(now: Date = new Date(), random: () => string = () => randomBytes(4).toString("hex")): string {
+export function createEntryId(now: Date = new Date(), random: () => string = () => randomHex(4)): string {
   entryCounter = (entryCounter + 1) % 0xffff;
   return `${now.getTime().toString(36).padStart(9, "0")}-${entryCounter.toString(36).padStart(4, "0")}-${random()}`;
 }

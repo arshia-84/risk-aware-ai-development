@@ -15,10 +15,12 @@
 // effect (default or env). Developer accounts are not seeded: people sign up as
 // `developer` through /signup.
 
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "../lib/prisma";
 import { hashPassword } from "../lib/auth/password";
 
-const prisma = new PrismaClient();
+// Prefer the direct (unpooled) connection for seeding: the pooled endpoint is
+// meant for short application queries, not bulk writes.
+const prisma = createPrismaClient(process.env.DIRECT_URL?.trim() || process.env.DATABASE_URL?.trim() || "");
 
 const DEV_DEFAULT_ADMIN_PASSWORD = "Admin-dev-2026!";
 const DEV_DEFAULT_REVIEWER_PASSWORD = "Reviewer-dev-2026!";

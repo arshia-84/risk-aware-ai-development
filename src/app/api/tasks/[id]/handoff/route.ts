@@ -27,7 +27,6 @@ import { formatZodIssues, internalErrorResponse, jsonError } from "@lib/security
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 
 export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 const taskIdParamSchema = z.string().trim().min(1).max(200);
 
