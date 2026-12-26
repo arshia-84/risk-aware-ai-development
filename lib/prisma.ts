@@ -1,4 +1,4 @@
-// Centralized Prisma client (Cloudflare Edge-compatible).
+// Centralized Prisma client (Cloudflare Workers-compatible).
 //
 // This module is the ONLY place in the codebase that instantiates
 // `PrismaClient`. Every consumer (auth account store, governance runtime,
@@ -7,13 +7,14 @@
 // Why this shape:
 //   * `prisma/schema.prisma` sets `engineType = "client"`, so the generated
 //     client is pure JavaScript (a WASM query compiler) with NO Rust engine
-//     binary — the default binary engine cannot run on Cloudflare's Edge
-//     runtime, which is what made signup/login fail in production
+//     binary — the default binary engine cannot run in Cloudflare Workers
+//     (no native binaries/filesystem there, even with `nodejs_compat`),
+//     which is what made signup/login fail in production
 //     ("Account storage is unavailable" / HTTP 500).
 //   * With the client engine, Prisma talks to PostgreSQL through a *driver
 //     adapter*. We use `@prisma/adapter-neon`, which drives Neon's serverless
 //     driver (@neondatabase/serverless) over HTTP/WebSocket — both available
-//     in Cloudflare Workers/Pages (with the `nodejs_compat` flag) and in
+//     in Cloudflare Workers (with the `nodejs_compat` flag) and in
 //     Node >= 22 (global WebSocket) for local dev and the seed script.
 //   * The connection string comes from `DATABASE_URL` (the POOLED Neon
 //     endpoint). Migrations/introspection use the direct (unpooled) string
@@ -46,7 +47,7 @@ function requireConnectionString(connectionString: string | undefined, caller: s
 }
 
 /**
- * Creates a fresh Edge-compatible Prisma client for `connectionString`
+ * Creates a fresh Workers-compatible Prisma client for `connectionString`
  * (not cached). Used by the seed script, which manages its own lifecycle.
  */
 export function createPrismaClient(connectionString: string): AppPrismaClient {

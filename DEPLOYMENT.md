@@ -77,15 +77,23 @@ Services: `postgres` (16), `redis` (7, optional rate-limit store), `app`
 `docker compose up -d` without the profile starts only Postgres+Redis for
 host-side `npm run dev`.
 
-## Option C — Cloudflare Pages + Neon [current production deployment]
+## Option C — Cloudflare Workers + Neon [current production deployment]
 
-The Next.js app runs on **Cloudflare Pages** (Edge/Workers runtime) against
-**Neon PostgreSQL**. This only works because the Prisma client is
-Edge-compatible (see `lib/prisma.ts`):
+The Next.js app runs on **Cloudflare Workers** against **Neon PostgreSQL**,
+deployed with the **[@opennextjs/cloudflare](https://opennext.js.org/cloudflare/get-started)**
+(OpenNext) adapter instead of the deprecated `@cloudflare/next-on-pages`
+Pages adapter. OpenNext converts the `next build` output into a Worker
+(`.open-next/worker.js`) plus Workers Static Assets (`.open-next/assets`,
+bound as `ASSETS`), and runs the app on the **Node.js runtime** that
+Workers provides through the `nodejs_compat` compatibility flag — *not*
+the Edge runtime. (Next.js middleware is still bundled separately and
+runs on the Edge runtime, as before.) The Prisma client still has to be
+Workers-compatible (see `lib/prisma.ts`), because `nodejs_compat` does
+not conjure a filesystem or native binaries:
 
 * `prisma/schema.prisma` sets `engineType = "client"` — the generated client
   is pure JavaScript (WASM query compiler), no Rust engine binary. The default
-  binary engine cannot run on Cloudflare's runtime; that was the root cause of
+  binary engine cannot run in Workers; that was the root cause of
   signup failing with "Account storage is unavailable" and login returning
   HTTP 500, compounded by Auth.js rejecting the forwarded host
   (`UntrustedHost`) when host trust was off in production.
@@ -93,54 +101,83 @@ Edge-compatible (see `lib/prisma.ts`):
   construction site in the codebase; it uses `@prisma/adapter-neon` +
   `@neondatabase/serverless` with the **pooled** `DATABASE_URL`.
 * Passwords use `bcryptjs` (pure JS) — existing bcrypt hashes, including the
-  seeded ones, verify unchanged on the Edge runtime.
-* `wrangler.toml` (repo root) carries
-  `compatibility_flags = ["nodejs_compat"]` and
-  `pages_build_output_dir = ".vercel/output/static"`. Every non-static
-  route/page exports `runtime = "edge"` — the `@cloudflare/next-on-pages`
-  adapter refuses to build any route that is not explicitly on the Edge
-  runtime (plain `next build`/Docker serve the same routes through Next's
-  Edge runtime in-process). There are no static `node:` imports left in
-  Edge-reachable code: the local (no-database) fallback stores load
-  `node:fs`/`node:path` lazily via `lib/nodeBuiltins.ts`
-  (`process.getBuiltinModule`, Node ≥ 22.3 locally — `NODE_VERSION=22`
-  provides a current 22.x) and degrade to in-memory/no-op on Edge, where
-  there is no filesystem; production runs in Prisma mode. (`node:crypto`
-  was replaced outright: `lib/crypto/sha256.ts` is byte-identical to
-  node:crypto's SHA-256, verified in `tests/security/webCrypto.test.ts`,
-  and `lib/crypto/randomHex.ts` uses the Web Crypto API.)
+  seeded ones, verify unchanged in the Workers runtime.
+* Routes/pages deliberately do **not** declare the Edge runtime any more:
+  OpenNext rejects/does not support Edge-runtime routes, so every route
+  uses the default Node.js runtime under `nodejs_compat`. There are no
+  static `node:` imports in Workers-reachable code: the local
+  (no-database) fallback stores load `node:fs`/`node:path` lazily via
+  `lib/nodeBuiltins.ts` (`process.getBuiltinModule`, Node ≥ 22.3 locally —
+  `NODE_VERSION=22` provides a current 22.x) and degrade to in-memory
+  stores in Workers, where there is no filesystem; production runs in
+  Prisma mode. (`node:crypto` was replaced outright: `lib/crypto/sha256.ts`
+  is byte-identical to node:crypto's SHA-256, verified in
+  `tests/security/webCrypto.test.ts`, and `lib/crypto/randomHex.ts` uses
+  the Web Crypto API.)
 
-### Cloudflare Pages settings (exact)
+The deployment configuration lives in three repo files:
+
+* `open-next.config.ts` — the OpenNext adapter config. The incremental
+  cache is the static-assets cache (`static-assets-incremental-cache`):
+  this app has no ISR/`revalidate`, so prerendered output is served from
+  the `ASSETS` binding and no R2/KV bucket needs provisioning. If ISR is
+  ever introduced, switch to the R2 incremental cache and add the
+  `NEXT_INC_CACHE_R2_BUCKET` binding (see the comment in that file).
+* `wrangler.jsonc` — the Worker definition: `main = ".open-next/worker.js"`,
+  `assets.directory = ".open-next/assets"` (binding `ASSETS`),
+  `compatibility_date = "2025-06-01"`,
+  `compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]`
+  (the app only fetches public HTTPS endpoints — Neon, OpenAI/Anthropic),
+  a `WORKER_SELF_REFERENCE` service binding, and observability enabled.
+  (The old Pages-era `wrangler.toml` / `pages_build_output_dir` is gone.)
+* `package.json` scripts — `build:worker` and `deploy:worker` (below).
+  `@opennextjs/cloudflare` and `wrangler` are devDependencies.
+
+### Build & deploy commands (exact)
+
+```bash
+npx wrangler login                 # once, authenticate the Wrangler CLI
+npx prisma generate                # fresh checkout (npm install's
+                                   # @prisma/client postinstall usually
+                                   # already generated the client)
+NEXT_PUBLIC_APP_URL=https://risk-aware-ai-development.<account>.workers.dev \
+NEXTAUTH_URL=https://risk-aware-ai-development.<account>.workers.dev \
+  npm run build:worker             # = npx opennextjs-cloudflare build
+npm run deploy:worker              # = npx wrangler deploy
+```
+
+`NEXT_PUBLIC_APP_URL` must be in the environment **at build time** —
+Next.js inlines `NEXT_PUBLIC_*` values into the client bundle during
+`next build`. To preview the exact Worker locally in `workerd` before
+deploying, build first and run `npx wrangler dev`.
 
 | Setting | Value |
 | --- | --- |
-| Framework preset | Next.js |
-| Build command | `npm run build:cloudflare` (= `npx prisma generate && npx @cloudflare/next-on-pages`) |
-| Build output directory | `.vercel/output/static` |
+| Build command | `npm run build:worker` (= `npx opennextjs-cloudflare build`) |
+| Deploy command | `npm run deploy:worker` (= `npx wrangler deploy`) |
+| Worker entry point / assets | `.open-next/worker.js` / `.open-next/assets` (from `wrangler.jsonc`) |
 | Root directory | `/` (repo root) |
 | Node.js version | 22 (set `NODE_VERSION=22` as a build env var) |
 
-`prisma generate` MUST run before the adapter build so the generated client
-exists in `node_modules`; it needs no engine downloads (client engine — pure
-JS/WASM). To deploy from your machine instead of the git integration:
+`prisma generate` MUST have run before the adapter build so the generated
+client exists in `node_modules`; it needs no engine downloads (client
+engine — pure JS/WASM). If you use Workers Builds (git integration)
+instead of deploying from your machine, configure it with the same build
+and deploy commands above.
 
-```bash
-npx prisma generate
-npx @cloudflare/next-on-pages   # writes .vercel/output/static
-npx wrangler pages deploy .vercel/output/static --project-name=risk-aware-ai-development
-```
+### Environment variables / secrets on Cloudflare Workers
 
-### Environment variables on Cloudflare Pages
-
-Set under *Settings → Environment variables* (Production; mark secrets as
-encrypted), or with `wrangler pages secret put <NAME>`:
+Runtime values are **Worker secrets or vars**, never committed to
+`wrangler.jsonc`. Set secrets with `npx wrangler secret put <NAME>` (or
+the dashboard's *Settings → Variables and Secrets*); plain vars can go
+under `vars` in `wrangler.jsonc` or the dashboard:
 
 | Variable | Value |
 | --- | --- |
 | `DATABASE_URL` | Neon **pooled** connection string (host contains `-pooler`) — secret |
 | `NEXTAUTH_SECRET` | Long random secret (`openssl rand -base64 32`) — secret. (`AUTH_SECRET` is accepted as an alias.) |
-| `NEXTAUTH_URL` | The Pages origin, e.g. `https://risk-aware-ai-development.pages.dev` — same value as `NEXT_PUBLIC_APP_URL` |
-| `NEXT_PUBLIC_APP_URL` | Same value as `NEXTAUTH_URL` |
+| `NEXTAUTH_URL` | The Worker origin, e.g. `https://risk-aware-ai-development.<account>.workers.dev` (or your custom domain) — same value as `NEXT_PUBLIC_APP_URL`, and also present at **build** time (see above) |
+| `NEXT_PUBLIC_APP_URL` | Same value as `NEXTAUTH_URL` — **build-time** variable (inlined by `next build`) |
 | `AUTH_TRUST_HOST` | `true` — required so Auth.js trusts Cloudflare's forwarded Host header (otherwise every auth request 500s with `UntrustedHost`) |
 | `OPENAI_API_KEY` | OpenAI key — secret |
 | `OPENAI_MODEL` | Optional; default `gpt-4o-mini` |
@@ -148,12 +185,13 @@ encrypted), or with `wrangler pages secret put <NAME>`:
 Do **NOT** set `DIRECT_URL` on Cloudflare — it exists only for local
 migrations. `RATE_LIMIT_TRUST_PROXY_HEADERS=true` is recommended on
 Cloudflare (it overwrites `x-forwarded-for`); the Redis rate-limit store
-needs ioredis (Node runtime), so on Edge the limiter falls back to per-isolate
-in-memory counters unless you run the Node/Docker deployment (Option B).
+needs ioredis (its `dns`/`net`/`tls` deps cannot run in workerd), so on
+Workers the limiter falls back to per-isolate in-memory counters unless
+you run the Node/Docker deployment (Option B).
 
 ### Migrations & seeding (run LOCALLY, against the direct connection)
 
-Migrations must not run from Cloudflare Pages builds, and Prisma Migrate does
+Migrations must not run from Cloudflare Workers builds, and Prisma Migrate does
 not work through Neon's transaction-mode pooler — so run them from your
 machine with **both** strings in `.env` (see `.env.example`):
 
@@ -164,7 +202,7 @@ npm run prisma:seed         # seed the admin/reviewer accounts + sample projects
 ```
 
 Dev seed accounts (created by `prisma/seed.ts`; passwords hashed with
-bcryptjs, so they verify unchanged on Edge):
+bcryptjs, so they verify unchanged under `nodejs_compat`):
 
 | Email | Password (DEV ONLY) | Role |
 | --- | --- | --- |
@@ -182,7 +220,7 @@ users self-register at `/signup` (role `developer`).
 | Variable | Required in prod | Purpose / fallback when unset |
 | --- | --- | --- |
 | `DATABASE_URL` | ✅ | Prisma/Postgres at runtime — the **pooled** Neon endpoint in production (host contains `-pooler`), used via the Neon driver adapter (`lib/prisma.ts`). Unset/unreachable → local JSON audit ledger fallback (reported via `/api/health` + audit `store`). |
-| `DIRECT_URL` | Local only | **Unpooled** Neon endpoint for `prisma migrate`/seed via `directUrl` in `prisma/schema.prisma`. Run migrations locally; never set on Cloudflare Pages. |
+| `DIRECT_URL` | Local only | **Unpooled** Neon endpoint for `prisma migrate`/seed via `directUrl` in `prisma/schema.prisma`. Run migrations locally; never set on Cloudflare Workers. |
 | `NEXT_PUBLIC_APP_URL` | ✅ | Production domain, e.g. `https://app.example.com`. Read via `lib/config/appUrl.ts`. |
 | `NEXTAUTH_URL` | ✅ | Same value as `NEXT_PUBLIC_APP_URL`; Auth.js callback/redirect origin. |
 | `NEXTAUTH_SECRET` (or `AUTH_SECRET`) | ✅ | Auth.js session signing secret (Phase 6). |
@@ -218,6 +256,9 @@ Full annotated template: [`.env.example`](.env.example).
 ## Rollback
 
 - Web: redeploy the previous Vercel deployment / previous image tag.
+- Cloudflare Workers: `npx wrangler rollback` rolls back to the previous
+  Worker version, or rebuild + redeploy the previous commit with
+  `npm run build:worker && npm run deploy:worker`.
 - Schema: migrations are additive by policy; roll forward with a new fix-up
   migration rather than `migrate reset` (the audit ledger must never be
   wiped to roll back code).
