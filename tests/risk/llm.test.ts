@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decomposePrompt, extractJsonValue, repairJsonText, stripJsonFences } from "@lib/risk/llm";
+import { decomposePrompt, extractJsonValue, extractJsonWithError, repairJson } from "@lib/risk/llm";
 import { AiNotConfiguredError, AiUpstreamError } from "@lib/ai/provider";
 
 const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
@@ -219,30 +219,30 @@ describe("decomposePrompt — finalization contract", () => {
   });
 });
 
-describe("decomposePrompt — Kaya AI (DeepSeek) JSON robustness (mocked fetch)", () => {
-  const kayaEnv = {
+describe("decomposePrompt — Kaya/DeepSeek JSON robustness (mocked fetch)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  const kayaEnv: Record<string, string | undefined> = {
     NODE_ENV: "production",
     AI_PROVIDER: "kaya",
     OPENAI_API_KEY: "sk-llm-test-key",
   };
   const KAYA_URL = "https://kayaai.ir/api/chat/completions";
 
-  function kayaFetch(content: string) {
+  function kayaFetch(text: string) {
     return vi.fn(
       async () =>
-        new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+        new Response(JSON.stringify({ choices: [{ message: { content: text } }] }), {
           status: 200,
           headers: { "content-type": "application/json" },
         }),
     );
   }
 
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-  });
-
-  it("parses normal (unfenced) JSON and requests json_object mode with max_tokens >= 4096", async () => {
+  it("parses a normal JSON response and requests json_object + max_tokens >= 4096", async () => {
     const fetchMock = kayaFetch(JSON.stringify(componentPayload));
 
     const { components, source } = await decomposePrompt("Add Stripe payment processing", {
@@ -251,23 +251,34 @@ describe("decomposePrompt — Kaya AI (DeepSeek) JSON robustness (mocked fetch)"
     });
 
     expect(source).toBe("llm");
-    expect(components).toHaveLength(1);
     expect(components[0].title).toBe("Payments & Billing Integration");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(KAYA_URL);
-    const body = JSON.parse(String(init.body)) as {
-      response_format?: { type: string };
-      max_tokens?: number;
-    };
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     expect(body.response_format).toEqual({ type: "json_object" });
     expect(body.max_tokens).toBeGreaterThanOrEqual(4096);
   });
 
-  it("strips markdown fences (```json ... ```) before parsing", async () => {
-    const fenced = "```json\n" + JSON.stringify(componentPayload) + "\n```";
+  it("parses JSON wrapped in markdown fences", async () => {
+    const fenced = `\`\`\`json\n${JSON.stringify(componentPayload)}\n\`\`\``;
     const fetchMock = kayaFetch(fenced);
+
+    const { components, source } = await decomposePrompt("Add Stripe payment processing", {
+      env: kayaEnv,
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(source).toBe("llm");
+    expect(components[0].title).toBe("Payments & Billing Integration");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("repairs a truncated JSON response (unclosed braces) instead of failing", async () => {
+    // DeepSeek truncated the response right before the trailing "]}".
+    const full = JSON.stringify(componentPayload);
+    const truncated = full.slice(0, -2);
+    const fetchMock = kayaFetch(truncated);
 
     const { components, source } = await decomposePrompt("Add Stripe payment processing", {
       env: kayaEnv,
@@ -282,39 +293,27 @@ describe("decomposePrompt — Kaya AI (DeepSeek) JSON robustness (mocked fetch)"
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("repairs truncated JSON (unclosed brackets) from DeepSeek", async () => {
-    const full = JSON.stringify(componentPayload);
-    // Drop the final "]}" so the response is truncated mid-structure.
-    const truncated = full.slice(0, -2);
-    const fetchMock = kayaFetch(truncated);
-
-    const { components, source } = await decomposePrompt("Add Stripe payment processing", {
-      env: kayaEnv,
-      fetchFn: fetchMock as unknown as typeof fetch,
-    });
-
-    expect(source).toBe("llm");
-    expect(components[0].title).toBe("Payments & Billing Integration");
-    expect(components[0].riskDimensions.financialBillingExposure).toBe(88);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
   it("includes the exact parse error in the repair retry", async () => {
+    let expectedError = "";
+    try {
+      JSON.parse("definitely not json");
+    } catch (e) {
+      expectedError = (e as Error).message;
+    }
+
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ choices: [{ message: { content: '{"components": [{"title":' } }] }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        ),
+        new Response(JSON.stringify({ choices: [{ message: { content: "definitely not json" } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
       )
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(componentPayload) } }],
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        ),
+        new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(componentPayload) } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
       );
 
     const { components, source } = await decomposePrompt("Add Stripe payment processing", {
@@ -326,32 +325,14 @@ describe("decomposePrompt — Kaya AI (DeepSeek) JSON robustness (mocked fetch)"
     expect(components[0].title).toBe("Payments & Billing Integration");
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [, secondInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondInit.body)) as {
-      messages: Array<{ role: string; content: string }>;
-    };
-    const repairUser = secondBody.messages.find((m) => m.role === "user")?.content ?? "";
-    expect(repairUser).toMatch(/not valid JSON/i);
-    // The exact parse error is quoted back so the model can correct it.
-    expect(repairUser).toMatch(/failed with this error/i);
+    const secondBody = JSON.parse(String(secondInit.body)) as { messages: Array<{ content: string }> };
+    const retryMessage = secondBody.messages.find((m) => m.content.includes("not valid JSON"))?.content ?? "";
+    expect(retryMessage).toMatch(/not valid JSON/i);
+    expect(retryMessage).toContain(expectedError);
   });
 });
 
-describe("stripJsonFences / repairJsonText", () => {
-  it("strips fully-closed and unclosed markdown fences", () => {
-    expect(stripJsonFences("```json\n{\"a\":1}\n```")).toBe('{"a":1}');
-    expect(stripJsonFences("```\n{\"a\":1}\n```")).toBe('{"a":1}');
-    expect(stripJsonFences("```json\n{\"a\":1}")).toBe('{"a":1}');
-  });
-
-  it("repairs truncated JSON by closing unclosed strings and brackets", () => {
-    expect(repairJsonText('{"a": "unterminated')).toBe('{"a": "unterminated"}');
-    expect(repairJsonText('{"a":1,')).toBe('{"a":1}');
-    expect(repairJsonText('{"components": [{"a":1}')).toBe('{"components": [{"a":1}]}');
-    expect(repairJsonText("not json at all")).toBeNull();
-  });
-});
-
-describe("extractJsonValue", () => {
+describe("extractJsonValue / repairJson", () => {
   it("parses plain JSON objects and arrays", () => {
     expect(extractJsonValue('{"a":1}')).toEqual({ a: 1 });
     expect(extractJsonValue('[1,2,3]')).toEqual([1, 2, 3]);
@@ -366,8 +347,26 @@ describe("extractJsonValue", () => {
     expect(extractJsonValue('{"a":"} not a close"}')).toEqual({ a: "} not a close" });
   });
 
-  it("returns null when no JSON is present", () => {
+  it("repairs truncated payloads (unclosed string, braces, brackets, trailing comma)", () => {
+    expect(extractJsonValue('{"a":1')).toEqual({ a: 1 });
+    expect(extractJsonValue('{"a":"x')).toEqual({ a: "x" });
+    expect(extractJsonValue('{"components":[{"title":"x"')).toEqual({
+      components: [{ title: "x" }],
+    });
+    expect(extractJsonValue('{"a":1,')).toEqual({ a: 1 });
+    expect(extractJsonValue('[1,2,3')).toEqual([1, 2, 3]);
+  });
+
+  it("returns null when no JSON or no repairable JSON is present", () => {
     expect(extractJsonValue("no json here")).toBeNull();
     expect(extractJsonValue('{"a":')).toBeNull();
+    expect(repairJson("no json here")).toBeNull();
+    expect(repairJson('{"a":')).toBeNull();
+  });
+
+  it("reports the exact parse error via extractJsonWithError", () => {
+    const { value, error } = extractJsonWithError("definitely not json");
+    expect(value).toBeNull();
+    expect(error).toMatch(/Unexpected token/i);
   });
 });

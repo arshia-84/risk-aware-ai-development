@@ -193,13 +193,6 @@ export interface AiChatOptions {
 /** Default request timeout (ms). Providers that time out are mapped to AI_TIMEOUT. */
 const DEFAULT_TIMEOUT_MS = 25_000;
 
-/**
- * Minimum output budget for JSON-mode (decomposition) calls. DeepSeek
- * truncates long JSON responses when max_tokens is too small, which yields
- * invalid JSON; 4096 gives the model room to finish the object.
- */
-const MIN_JSON_MODE_TOKENS = 4096;
-
 function stripJsonFences(text: string): string {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)```$/.exec(trimmed);
@@ -341,6 +334,10 @@ async function callOpenAiCompatible(config: AiConfig, options: AiChatOptions, si
   const fetcher = options.fetchFn ?? globalThis.fetch;
   const baseUrl = config.baseUrl ?? (config.provider === "kaya" ? KAYA_DEFAULT_BASE_URL : OPENAI_DEFAULT_BASE_URL);
   const url = completionsUrl(baseUrl);
+  // JSON-mode requests (requirement decomposition) force `response_format` so
+  // DeepSeek/Kaya return a bare JSON object, and floor `max_tokens` at 4096 so
+  // a long decomposition is never truncated mid-JSON.
+  const maxTokens = options.jsonMode ? Math.max(options.maxTokens ?? 4096, 4096) : options.maxTokens;
   const res = await fetcher(url, {
     method: "POST",
     headers: {
@@ -350,14 +347,9 @@ async function callOpenAiCompatible(config: AiConfig, options: AiChatOptions, si
     signal,
     body: JSON.stringify({
       model: config.model,
-      // JSON mode (decomposition): ask DeepSeek/Kaya for a JSON object and
-      // guarantee a large enough output budget so the response is not truncated
-      // mid-object (truncated JSON is the failure mode this guards against).
       ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
       temperature: options.temperature ?? 0.2,
-      ...(options.maxTokens !== undefined || options.jsonMode
-        ? { max_tokens: Math.max(options.maxTokens ?? 0, MIN_JSON_MODE_TOKENS) }
-        : {}),
+      ...(maxTokens ? { max_tokens: maxTokens } : {}),
       messages: [
         { role: "system", content: options.system },
         { role: "user", content: options.user },
