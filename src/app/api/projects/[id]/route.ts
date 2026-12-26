@@ -16,7 +16,6 @@ import { internalErrorResponse, jsonError } from "@lib/security/http";
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 
 export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 const projectIdParamSchema = z.string().trim().min(1).max(200);
 

@@ -11,7 +11,7 @@
 //
 // Verification is deterministic and offline: it only needs the entries.
 
-import { createHash } from "node:crypto";
+import { sha256Hex as sha256HexPureJs } from "../crypto/sha256";
 import type { AuditEntry, AuditEntryDraft } from "./types";
 
 export const HASH_ALGORITHM = "sha256" as const;
@@ -54,8 +54,13 @@ export function canonicalEntryPayload(entry: AuditEntryDraft | AuditEntry): stri
   return stableStringify(payload);
 }
 
+/**
+ * SHA-256 hex digest via the pure-JS implementation in `lib/crypto/sha256.ts`
+ * (identical output to `node:crypto`, but runnable on Cloudflare's Edge
+ * runtime where `node:crypto` is unavailable without `nodejs_compat`).
+ */
 export function sha256Hex(payload: string): string {
-  return createHash(HASH_ALGORITHM).update(payload, "utf8").digest("hex");
+  return sha256HexPureJs(payload);
 }
 
 export function computeEntryHash(entry: AuditEntryDraft | AuditEntry): string {

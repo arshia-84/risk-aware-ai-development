@@ -8,9 +8,12 @@
 //      JSON-file audit ledger (`GOVERNANCE_AUDIT_STORE=file`, default) or an
 //      in-memory ledger (`GOVERNANCE_AUDIT_STORE=memory`, used by tests).
 //
-// The fallback exists because the sandbox has no PostgreSQL and cannot run
-// `prisma generate` (the engine CDN is blocked). It is *documented* and surfaced
-// by `GET /api/projects/[id]/audit`, which reports which store answered.
+// The fallback exists for environments without a reachable PostgreSQL (local
+// dev without DATABASE_URL, tests). It is *documented* and surfaced by
+// `GET /api/projects/[id]/audit`, which reports which store answered. The
+// Prisma path uses the centralized Edge-compatible client from `lib/prisma.ts`
+// (Neon serverless driver adapter + Rust-free client engine), so the same code
+// runs on Node and on Cloudflare's Edge runtime.
 //
 // Tests inject a runtime with `setGovernanceRuntime(...)`.
 //
@@ -139,19 +142,28 @@ async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRu
 
   let client: PrismaLikeClient | null = null;
   try {
-    const { PrismaClient } = await import("@prisma/client");
+    // Centralized Edge-compatible client (Neon driver adapter + client
+    // engine) — the only `PrismaClient` construction site is `lib/prisma.ts`.
+    // Dynamic import keeps a missing/un-generated client on the fallback path.
+    const { getPrismaClient } = await import("../prisma");
     // Cast through `unknown`: with a locally generated Prisma client the
     // direct assertion to the structural `PrismaLikeClient` is rejected
     // (TS2352 — the generated `$queryRawUnsafe<T>(…): PrismaPromise<T>`
     // signature does not sufficiently overlap the loose structural type).
     // `$queryRawUnsafe` is declared on `PrismaLikeClient` itself.
-    const candidate = new PrismaClient() as unknown as PrismaLikeClient;
+    const candidate = getPrismaClient(databaseUrl) as unknown as PrismaLikeClient;
     client = candidate;
     if (!candidate.$queryRawUnsafe) throw new Error("Prisma client has no $queryRawUnsafe (client not generated).");
     await withTimeout(candidate.$queryRawUnsafe("SELECT 1"), PRISMA_PROBE_TIMEOUT_MS);
   } catch {
     // No database (or no generated client): fall through to the local runtime.
-    await client?.$disconnect?.().catch(() => undefined);
+    // Evict the cached shared client so a later retry rebuilds it from scratch.
+    try {
+      const { disconnectPrismaClient } = await import("../prisma");
+      await disconnectPrismaClient(databaseUrl);
+    } catch {
+      // The client module itself is unavailable — nothing cached to evict.
+    }
     return null;
   }
 

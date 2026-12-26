@@ -161,7 +161,13 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
   const filePath = analyzedTasksFilePath(env);
   if (!filePath || loadedFromDiskForPath === filePath) return;
   loadedFromDiskForPath = filePath;
-  if (!existsSync(filePath)) return;
+  let exists = false;
+  try {
+    exists = existsSync(filePath);
+  } catch {
+    return; // Filesystem unavailable (e.g. Edge runtime): registry stays in-memory.
+  }
+  if (!exists) return;
   try {
     const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
     if (!Array.isArray(parsed)) return;

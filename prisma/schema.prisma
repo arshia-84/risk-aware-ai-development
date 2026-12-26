@@ -1,14 +1,31 @@
 // Prisma schema for the Risk-Aware AI Development MVP.
 // Phase 0 scaffold: models match the spec in 00_MASTER_BUILD_PROMPT.md and
 // tasks 01-04. No application code depends on these yet (wired up in Phase 1+).
+//
+// Cloudflare Edge compatibility (production deployment): `engineType = "client"`
+// generates a Rust-free, pure-JavaScript Prisma Client (the Query Compiler)
+// that talks to PostgreSQL through a driver adapter instead of the default
+// Rust engine binary, which cannot run on Cloudflare's Edge runtime. The
+// application always instantiates the client with the Neon serverless driver
+// adapter (see lib/prisma.ts — the ONLY place a PrismaClient is created).
+// Driver-adapter support is GA since Prisma 6.16; @prisma/client,
+// @prisma/adapter-neon and the `prisma` CLI are pinned to the same 6.x version.
 
 generator client {
-  provider = "prisma-client-js"
+  provider   = "prisma-client-js"
+  engineType = "client"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  // Pooled connection string (Neon PgBouncer endpoint, host contains
+  // "-pooler"). This is the ONLY database URL the deployed app needs, and the
+  // one passed to the Neon adapter at runtime.
+  url = env("DATABASE_URL")
+  // Direct (unpooled) connection string, used exclusively by the Prisma CLI
+  // (migrate/introspection/seed) run locally or in CI — Prisma Migrate does
+  // not work through a transaction-mode pooler. Not set on Cloudflare.
+  directUrl = env("DIRECT_URL")
 }
 
 enum Role {

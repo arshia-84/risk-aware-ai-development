@@ -37,8 +37,8 @@ describe("resolveTrustHost — pinned domain trusts the configured host", () => 
     expect(resolveTrustHost({ NEXTAUTH_URL: "https://app.example.com", NODE_ENV: "production" })).toBe(true);
   });
 
-  it("does not trust the host in production without a pinned origin", () => {
-    expect(resolveTrustHost({ NODE_ENV: "production" })).toBe(false);
+  it("trusts the host in production even without a pinned origin (Cloudflare proxy; avoids UntrustedHost 500s)", () => {
+    expect(resolveTrustHost({ NODE_ENV: "production" })).toBe(true);
     expect(resolveTrustHost({ NODE_ENV: "production", AUTH_TRUST_HOST: "true" })).toBe(true);
   });
 });

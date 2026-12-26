@@ -211,7 +211,13 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
 
   function readMetas(): LocalProjectMeta[] {
     if (!filePath) return [...getMemoryProjects().values()].map((meta) => ({ ...meta }));
-    if (!existsSync(filePath)) return [];
+    let exists = false;
+    try {
+      exists = existsSync(filePath);
+    } catch {
+      return []; // Filesystem unavailable (e.g. Edge runtime): no local metas.
+    }
+    if (!exists) return [];
     try {
       const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
       const list = Array.isArray(parsed)
@@ -247,10 +253,19 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
       for (const meta of metas) map.set(meta.id, { ...meta });
       return;
     }
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmpPath = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(tmpPath, `${JSON.stringify({ version: 1, projects: metas }, null, 2)}\n`, "utf8");
-    renameSync(tmpPath, filePath);
+    try {
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      const tmpPath = `${filePath}.${process.pid}.tmp`;
+      writeFileSync(tmpPath, `${JSON.stringify({ version: 1, projects: metas }, null, 2)}\n`, "utf8");
+      renameSync(tmpPath, filePath);
+    } catch {
+      // Filesystem unavailable/read-only (e.g. Edge runtime): keep the metas in
+      // the in-memory map so local mode stays functional per-process. The
+      // database (lib/prisma.ts) remains the production store.
+      const map = getMemoryProjects();
+      map.clear();
+      for (const meta of metas) map.set(meta.id, { ...meta });
+    }
   }
 
   function allRecords(): ProjectRecord[] {

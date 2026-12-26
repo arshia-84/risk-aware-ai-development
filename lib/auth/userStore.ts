@@ -6,8 +6,9 @@
 //   file-based account fallback: accounts with password hashes must not be written
 //   to disk by a demo fallback.
 //
-// The Prisma client is typed structurally (same approach as
-// `lib/audit/prismaStore.ts`) so the code compiles before `prisma generate`.
+// The Prisma client comes from the centralized, Edge-compatible factory in
+// `lib/prisma.ts` (Neon serverless driver adapter + Rust-free client engine)
+// and is typed structurally (same approach as `lib/audit/prismaStore.ts`).
 
 import { EmailTakenError, type AccountRecord, type AccountRepository, type NewAccount } from "./accounts";
 import { normalizeRole } from "./rbac";
@@ -87,11 +88,6 @@ export function createMemoryAccountRepository(initial: AccountRecord[] = []): Ac
   };
 }
 
-const PRISMA_GLOBAL_KEY = "__raad_auth_prisma_client__";
-
-// Cached on globalThis so dev hot-reloads do not open a new connection pool each time.
-type GlobalWithPrisma = typeof globalThis & { [PRISMA_GLOBAL_KEY]?: PrismaUserClient };
-
 let override: AccountRepository | null | undefined;
 
 /** Test seam: force a repository (`null` = "no database"); `undefined` restores discovery. */
@@ -101,14 +97,14 @@ export function setAccountRepositoryForTests(repository: AccountRepository | nul
 
 async function createPrismaRepository(): Promise<AccountRepository | null> {
   try {
-    const globalScope = globalThis as GlobalWithPrisma;
-    if (!globalScope[PRISMA_GLOBAL_KEY]) {
-      const { PrismaClient } = await import("@prisma/client");
-      globalScope[PRISMA_GLOBAL_KEY] = new PrismaClient() as unknown as PrismaUserClient;
-    }
-    return createPrismaAccountRepository(globalScope[PRISMA_GLOBAL_KEY]);
+    // Dynamic import (inside the try) so a missing/un-generated Prisma client
+    // fails closed to "no database" instead of crashing module load. The
+    // shared client itself is created/cached by `lib/prisma.ts`.
+    const { getPrismaClient } = await import("../prisma");
+    const client = getPrismaClient() as unknown as PrismaUserClient;
+    return createPrismaAccountRepository(client);
   } catch {
-    // Prisma client not generated, or the package is unavailable.
+    // Prisma client not generated, DATABASE_URL unset, or adapter unavailable.
     return null;
   }
 }

@@ -54,12 +54,12 @@ describe("route protection", () => {
     expect(isAuthorizedRequest("/", true)).toBe(true);
   });
 
-  it("trusts the request host only when the origin is pinned, opted in, or in development", async () => {
+  it("always trusts the request host (single-origin Cloudflare deployment; otherwise Auth.js 500s with UntrustedHost)", async () => {
     const { resolveTrustHost } = await import("@lib/auth/config");
     expect(resolveTrustHost({ NODE_ENV: "production", NEXTAUTH_URL: "https://risk.example.com" })).toBe(true);
     expect(resolveTrustHost({ NODE_ENV: "production", AUTH_URL: "https://risk.example.com" })).toBe(true);
     expect(resolveTrustHost({ NODE_ENV: "production", AUTH_TRUST_HOST: "true" })).toBe(true);
-    expect(resolveTrustHost({ NODE_ENV: "production" })).toBe(false);
+    expect(resolveTrustHost({ NODE_ENV: "production" })).toBe(true);
     expect(resolveTrustHost({ NODE_ENV: "development" })).toBe(true);
   });
 });

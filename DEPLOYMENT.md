@@ -77,14 +77,112 @@ Services: `postgres` (16), `redis` (7, optional rate-limit store), `app`
 `docker compose up -d` without the profile starts only Postgres+Redis for
 host-side `npm run dev`.
 
+## Option C — Cloudflare Pages + Neon [current production deployment]
+
+The Next.js app runs on **Cloudflare Pages** (Edge/Workers runtime) against
+**Neon PostgreSQL**. This only works because the Prisma client is
+Edge-compatible (see `lib/prisma.ts`):
+
+* `prisma/schema.prisma` sets `engineType = "client"` — the generated client
+  is pure JavaScript (WASM query compiler), no Rust engine binary. The default
+  binary engine cannot run on Cloudflare's runtime; that was the root cause of
+  signup failing with "Account storage is unavailable" and login returning
+  HTTP 500, compounded by Auth.js rejecting the forwarded host
+  (`UntrustedHost`) when host trust was off in production.
+* The one shared client (`lib/prisma.ts`) is the only `PrismaClient`
+  construction site in the codebase; it uses `@prisma/adapter-neon` +
+  `@neondatabase/serverless` with the **pooled** `DATABASE_URL`.
+* Passwords use `bcryptjs` (pure JS) — existing bcrypt hashes, including the
+  seeded ones, verify unchanged on the Edge runtime.
+* `wrangler.toml` (repo root) carries
+  `compatibility_flags = ["nodejs_compat"]` and
+  `pages_build_output_dir = ".vercel/output/static"`. API routes no longer pin
+  `runtime = "nodejs"`: plain `next build`/Docker still default to Node.js,
+  while the Pages adapter places them on the Edge runtime. The remaining
+  `node:fs` use is confined to the local (no-database) fallback stores, which
+  degrade to in-memory/no-op on Edge; production runs in Prisma mode.
+  (`node:crypto` was replaced outright: `lib/crypto/sha256.ts` is
+  byte-identical to node:crypto's SHA-256, verified in
+  `tests/security/webCrypto.test.ts`, and `lib/crypto/randomHex.ts` uses the
+  Web Crypto API.)
+
+### Cloudflare Pages settings (exact)
+
+| Setting | Value |
+| --- | --- |
+| Framework preset | Next.js |
+| Build command | `npm run build:cloudflare` (= `npx prisma generate && npx @cloudflare/next-on-pages`) |
+| Build output directory | `.vercel/output/static` |
+| Root directory | `/` (repo root) |
+| Node.js version | 22 (set `NODE_VERSION=22` as a build env var) |
+
+`prisma generate` MUST run before the adapter build so the generated client
+exists in `node_modules`; it needs no engine downloads (client engine — pure
+JS/WASM). To deploy from your machine instead of the git integration:
+
+```bash
+npx prisma generate
+npx @cloudflare/next-on-pages   # writes .vercel/output/static
+npx wrangler pages deploy .vercel/output/static --project-name=risk-aware-ai-development
+```
+
+### Environment variables on Cloudflare Pages
+
+Set under *Settings → Environment variables* (Production; mark secrets as
+encrypted), or with `wrangler pages secret put <NAME>`:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Neon **pooled** connection string (host contains `-pooler`) — secret |
+| `NEXTAUTH_SECRET` | Long random secret (`openssl rand -base64 32`) — secret. (`AUTH_SECRET` is accepted as an alias.) |
+| `NEXTAUTH_URL` | The Pages origin, e.g. `https://risk-aware-ai-development.pages.dev` — same value as `NEXT_PUBLIC_APP_URL` |
+| `NEXT_PUBLIC_APP_URL` | Same value as `NEXTAUTH_URL` |
+| `AUTH_TRUST_HOST` | `true` — required so Auth.js trusts Cloudflare's forwarded Host header (otherwise every auth request 500s with `UntrustedHost`) |
+| `OPENAI_API_KEY` | OpenAI key — secret |
+| `OPENAI_MODEL` | Optional; default `gpt-4o-mini` |
+
+Do **NOT** set `DIRECT_URL` on Cloudflare — it exists only for local
+migrations. `RATE_LIMIT_TRUST_PROXY_HEADERS=true` is recommended on
+Cloudflare (it overwrites `x-forwarded-for`); the Redis rate-limit store
+needs ioredis (Node runtime), so on Edge the limiter falls back to per-isolate
+in-memory counters unless you run the Node/Docker deployment (Option B).
+
+### Migrations & seeding (run LOCALLY, against the direct connection)
+
+Migrations must not run from Cloudflare Pages builds, and Prisma Migrate does
+not work through Neon's transaction-mode pooler — so run them from your
+machine with **both** strings in `.env` (see `.env.example`):
+
+```bash
+cp .env.example .env   # DATABASE_URL = pooled, DIRECT_URL = unpooled (no "-pooler")
+npx prisma migrate deploy   # the Prisma CLI uses `directUrl` (DIRECT_URL) here
+npm run prisma:seed         # seed the admin/reviewer accounts + sample projects
+```
+
+Dev seed accounts (created by `prisma/seed.ts`; passwords hashed with
+bcryptjs, so they verify unchanged on Edge):
+
+| Email | Password (DEV ONLY) | Role |
+| --- | --- | --- |
+| `admin@example.com` | `Admin-dev-2026!` | admin |
+| `reviewer@example.com` | `Reviewer-dev-2026!` | security_reviewer |
+
+In production the seed refuses to run unless `SEED_ADMIN_PASSWORD` and
+`SEED_REVIEWER_PASSWORD` (≥ 12 characters) are set in the local `.env` — the
+dev defaults above are never used when `NODE_ENV=production` (see
+`prisma/seed.ts`). Rotate any seeded password after first sign-in; regular
+users self-register at `/signup` (role `developer`).
+
 ## Environment matrix
 
 | Variable | Required in prod | Purpose / fallback when unset |
 | --- | --- | --- |
-| `DATABASE_URL` | ✅ | Prisma/Postgres. Unset/unreachable → local JSON audit ledger fallback (reported via `/api/health` + audit `store`). |
+| `DATABASE_URL` | ✅ | Prisma/Postgres at runtime — the **pooled** Neon endpoint in production (host contains `-pooler`), used via the Neon driver adapter (`lib/prisma.ts`). Unset/unreachable → local JSON audit ledger fallback (reported via `/api/health` + audit `store`). |
+| `DIRECT_URL` | Local only | **Unpooled** Neon endpoint for `prisma migrate`/seed via `directUrl` in `prisma/schema.prisma`. Run migrations locally; never set on Cloudflare Pages. |
 | `NEXT_PUBLIC_APP_URL` | ✅ | Production domain, e.g. `https://app.example.com`. Read via `lib/config/appUrl.ts`. |
 | `NEXTAUTH_URL` | ✅ | Same value as `NEXT_PUBLIC_APP_URL`; Auth.js callback/redirect origin. |
 | `NEXTAUTH_SECRET` (or `AUTH_SECRET`) | ✅ | Auth.js session signing secret (Phase 6). |
+| `AUTH_TRUST_HOST` | ✅ (Cloudflare) | `true` so Auth.js trusts the forwarded Host header behind Cloudflare's proxy; otherwise auth routes fail with 500 `UntrustedHost`. |
 | `AI_PROVIDER` | Optional | `openai` (default) or `anthropic`. |
 | `OPENAI_API_KEY` | ✅ (openai) | Analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
 | `OPENAI_MODEL` | Optional | Default `gpt-4o-mini`. |

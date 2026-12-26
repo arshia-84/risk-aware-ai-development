@@ -36,11 +36,19 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   // Self-contained server bundle for the Docker image (see Dockerfile).
-  // Vercel ignores this setting; it does not affect `next dev`.
-  output: "standalone",
-  // Server-only packages are loaded with Node's resolver instead of being
-  // bundled (Prisma's engine loading and ioredis work best unbundled).
-  serverExternalPackages: ["ioredis", "@prisma/client"],
+  // On Cloudflare Pages the build env sets CF_PAGES and the
+  // @cloudflare/next-on-pages adapter drives the build, producing
+  // .vercel/output/static itself — `standalone` must stay OFF there or it
+  // conflicts with the adapter output. Vercel ignores this setting; it does
+  // not affect `next dev`.
+  output: process.env.CF_PAGES ? undefined : "standalone",
+  // ioredis is Node-only; it is loaded dynamically (lib/security/rateLimit.ts)
+  // and the rate limiter falls back to in-memory counters when unavailable
+  // (e.g. on the Edge runtime), so it stays external. The Prisma client is
+  // deliberately NOT external: with the client engine + Neon driver adapter
+  // (lib/prisma.ts) it is pure JavaScript and must be bundled into
+  // Edge/Cloudflare functions — there is no native engine binary to load.
+  serverExternalPackages: ["ioredis"],
   async headers() {
     return [
       {

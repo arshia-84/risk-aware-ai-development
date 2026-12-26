@@ -14,7 +14,6 @@ import { formatZodIssues, internalErrorResponse, jsonError } from "@lib/security
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 
 export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   const rateLimit = await checkRateLimit(request, "auth");

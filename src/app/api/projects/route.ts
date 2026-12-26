@@ -14,7 +14,6 @@ import { internalErrorResponse } from "@lib/security/http";
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 
 export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   const rateLimit = await checkRateLimit(request, "tasks");

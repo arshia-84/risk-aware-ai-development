@@ -9,7 +9,6 @@ import { handlers } from "@lib/auth/nextauth";
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 
 export const dynamic = "force-dynamic";
-export const runtime = "nodejs";
 
 export const { GET } = handlers;
 
