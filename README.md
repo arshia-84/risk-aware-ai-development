@@ -59,9 +59,10 @@ Key invariants (all server-side, never client-trusted):
   payments, auth tokens/sessions, RBAC, billing/Stripe, OAuth, JWT, or
   encryption is pinned HIGH (min score 80) no matter what dimensions the model
   returned. Task ids are deterministic (`stableId(prompt, title)`).
-- **A real AI API key is required**: OpenAI by default (`OPENAI_API_KEY`,
-  `OPENAI_MODEL`), Anthropic optionally (`AI_PROVIDER=anthropic`,
-  `ANTHROPIC_API_KEY`). Without a key, analyze and handoff fail loudly with
+- **A real AI API key is required**: Kaya AI by default (`AI_PROVIDER=kaya`,
+  `OPENAI_API_KEY`, `OPENAI_BASE_URL=https://kayaai.ir/api`, and
+  `OPENAI_MODEL=deepseek/deepseek-v4-flash`). OpenAI, Gemini, and Anthropic
+  remain available through `AI_PROVIDER`. Without a key, analyze and handoff fail loudly with
   `503 AI_NOT_CONFIGURED` — there is no silent mock/heuristic fallback outside
   tests (see below).
 
@@ -71,7 +72,7 @@ Key invariants (all server-side, never client-trusted):
   `/api/tasks/[id]/execute`, BullMQ worker, sandbox static checks, Octokit PR
   creation) was removed. The handoff prompt is the sole artifact.
 - **Required AI API**: decomposition and handoff text are LLM-generated
-  (OpenAI default, Anthropic optional). No key → `503 AI_NOT_CONFIGURED`
+  (Kaya AI default; OpenAI, Gemini, and Anthropic optional). No key → `503 AI_NOT_CONFIGURED`
   (health reports `checks.ai.configured: false` and `degraded`). A
   deterministic mock exists only under `ALLOW_MOCK_AI=true` **and**
   `NODE_ENV=test` — used by the test suite, ignored in dev/production.
@@ -98,7 +99,7 @@ Key invariants (all server-side, never client-trusted):
 ## Quick start
 
 Prerequisites: **Node 20+** (22 recommended), Postgres for production mode,
-and an **AI API key** (OpenAI by default) — analysis and handoff generation
+and an **AI API key** (Kaya AI by default) — analysis and handoff generation
 call the configured LLM and fail with `503 AI_NOT_CONFIGURED` without one.
 Docker is optional; the no-Docker local mode below uses the JSON-file ledger.
 
@@ -199,9 +200,10 @@ optional marked inline). Summary:
 | `NEXT_PUBLIC_APP_URL` | ✅ | Your production domain, e.g. `https://app.example.com`. Single source of truth via `lib/config/appUrl.ts` (`getAppUrl()`). |
 | `NEXTAUTH_URL` | ✅ | **Same value as `NEXT_PUBLIC_APP_URL`.** Auth.js builds callback/redirect URLs from it; the app itself prefers `NEXT_PUBLIC_APP_URL`. |
 | `NEXTAUTH_SECRET` | ✅ | Auth.js session signing secret. Governance refuses requests (501) without it in production. See `PHASE_6_NOTES.md`. |
-| `AI_PROVIDER` | Optional | `openai` (default) or `anthropic`. |
-| `OPENAI_API_KEY` | ✅ (openai) | Required for analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`. |
-| `OPENAI_MODEL` | Optional | Default `gpt-4o-mini`. |
+| `AI_PROVIDER` | Optional | `kaya` (default), `openai`, `gemini`, or `anthropic`. Unset → auto-select the OpenAI-compatible path when `OPENAI_API_KEY` is set, otherwise Gemini/Anthropic by available key. |
+| `OPENAI_API_KEY` | ✅ (kaya/openai) | Kaya AI or OpenAI key for analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`. |
+| `OPENAI_BASE_URL` | Optional | Kaya gateway base URL; default `https://kayaai.ir/api` (do not append `/v1`). |
+| `OPENAI_MODEL` | Optional | Default `deepseek/deepseek-v4-flash` for Kaya, `gpt-4o-mini` for OpenAI. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Only if `AI_PROVIDER=anthropic` | Default model `claude-sonnet-4-5`. |
 | `ALLOW_MOCK_AI` | Must stay unset | Test-only deterministic mock; honoured **only** with `NODE_ENV=test`. Ignored in dev/prod. |
 | `REDIS_URL` + `RATE_LIMIT_STORE=redis` | Optional | Shared rate-limit counters across instances. Unset → per-instance in-memory counters. |
@@ -312,7 +314,7 @@ Compose `full` profile), env matrix, monitoring, and rollback: see
 [`DEPLOYMENT.md`](DEPLOYMENT.md). The container image is the Next standalone
 server (`Dockerfile` target `runner`, port 3000); there is no worker process
 any more. Set `NEXT_PUBLIC_APP_URL`/`NEXTAUTH_URL` to your domain and a real
-`OPENAI_API_KEY` (or Anthropic pair) — the app is unhealthy without them.
+`OPENAI_API_KEY` for Kaya AI (or another configured provider) — the app is unhealthy without a key.
 
 ## Known limitations
 

@@ -125,6 +125,7 @@ export async function GET() {
           configured: ai.configured,
           provider: ai.provider,
           model: ai.model,
+          baseUrlPresent: ai.baseUrlPresent,
           mockEnabled: ai.mockEnabled,
         },
       },

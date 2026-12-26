@@ -2,7 +2,8 @@
 
 Production topology: a **stateless Next.js web app**, a **durable Postgres**
 for projects/tasks and the hash-chained audit ledger, and an **AI provider
-key** (OpenAI by default, Anthropic optional) — decomposition and handoff
+key** (Kaya AI by default — an OpenAI-compatible gateway; plain OpenAI,
+Gemini, and Anthropic also supported) — decomposition and handoff
 prompts are LLM-generated, and without a key the app reports `degraded` and
 analyze/handoff fail with `503 AI_NOT_CONFIGURED`. Redis is optional (shared
 rate-limit counters only). There is no worker process and no code-generation
@@ -22,8 +23,8 @@ registries/rate limits) as the record of truth.
                                │ Prisma            │ HTTPS (LLM API)
                                ▼                   ▼
                         ┌─────────────┐   ┌──────────────────────────────┐
-                        │ PostgreSQL  │   │ Google Gemini (default) /    │
-                        │  (projects, │   │  OpenAI / Anthropic          │
+                        │ PostgreSQL  │   │ Kaya AI (default, OpenAI-compat) / │
+                        │  (projects, │   │  OpenAI / Gemini / Anthropic     │
                         │   tasks,    │   │  decomposition + handoff     │
                         │   ledger)   │   │  prompt generation           │
                         └─────────────┘   └──────────────────────────────┘
@@ -46,9 +47,12 @@ registries/rate limits) as the record of truth.
    public origin (e.g. `https://app.example.com`) — see "Configure your
    domain" in `README.md`. Auth callbacks use `NEXTAUTH_URL`; app redirects
    and metadata use `NEXT_PUBLIC_APP_URL`.
-4. **AI key**: set `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`), or switch
-   with `AI_PROVIDER=anthropic` + `ANTHROPIC_API_KEY`. Keep `ALLOW_MOCK_AI`
-   unset — it is a test-only gate.
+4. **AI key**: the default provider is **Kaya AI** (`AI_PROVIDER=kaya`) — set
+   `OPENAI_API_KEY`, `OPENAI_BASE_URL=https://kayaai.ir/api` (default), and
+   `OPENAI_MODEL=deepseek/deepseek-v4-flash` (default). To use a different
+   provider, set `AI_PROVIDER=openai` (+ `OPENAI_API_KEY`), `AI_PROVIDER=gemini`
+   (+ `GEMINI_API_KEY`) or `AI_PROVIDER=anthropic` (+ `ANTHROPIC_API_KEY`).
+   Keep `ALLOW_MOCK_AI` unset — it is a test-only gate.
 5. **Web app on Vercel**: import the repo; framework preset *Next.js*; set the
    env vars from the matrix below. Vercel builds with `output: "standalone"`
    harmlessly ignored. Set `RATE_LIMIT_TRUST_PROXY_HEADERS=true` (Vercel
@@ -68,7 +72,7 @@ migrations, and the dev seed accounts (whose passwords must not be used in produ
 ## Option B — Single host / Docker Compose (`full` profile)
 
 ```bash
-cp .env.example .env        # fill DATABASE_URL, domain, and GEMINI_API_KEY
+cp .env.example .env        # fill DATABASE_URL, domain, and OPENAI_API_KEY (Kaya AI default)
 docker compose --profile full up --build -d
 docker compose exec app npx prisma migrate deploy   # or run from the host once
 ```
@@ -180,8 +184,9 @@ under `vars` in `wrangler.jsonc` or the dashboard:
 | `NEXTAUTH_URL` | The Worker origin, e.g. `https://risk-aware-ai-development.<account>.workers.dev` (or your custom domain) — same value as `NEXT_PUBLIC_APP_URL`, and also present at **build** time (see above) |
 | `NEXT_PUBLIC_APP_URL` | Same value as `NEXTAUTH_URL` — **build-time** variable (inlined by `next build`) |
 | `AUTH_TRUST_HOST` | `true` — required so Auth.js trusts Cloudflare's forwarded Host header (otherwise every auth request 500s with `UntrustedHost`) |
-| `OPENAI_API_KEY` | OpenAI key — secret |
-| `OPENAI_MODEL` | Optional; default `gpt-4o-mini` |
+| `OPENAI_API_KEY` | Kaya AI / OpenAI-compatible key — secret (required for the default `AI_PROVIDER=kaya`) |
+| `OPENAI_BASE_URL` | Kaya AI gateway base URL — default `https://kayaai.ir/api` (do NOT append `/v1`) |
+| `OPENAI_MODEL` | Optional; default `deepseek/deepseek-v4-flash` for Kaya, `gpt-4o-mini` for plain OpenAI |
 
 Do **NOT** set `DIRECT_URL` on Cloudflare — it exists only for local
 migrations. `RATE_LIMIT_TRUST_PROXY_HEADERS=true` is recommended on
@@ -226,12 +231,13 @@ users self-register at `/signup` (role `developer`).
 | `NEXTAUTH_URL` | ✅ | Same value as `NEXT_PUBLIC_APP_URL`; Auth.js callback/redirect origin. |
 | `NEXTAUTH_SECRET` (or `AUTH_SECRET`) | ✅ | Auth.js session signing secret (Phase 6). |
 | `AUTH_TRUST_HOST` | ✅ (Cloudflare) | `true` so Auth.js trusts the forwarded Host header behind Cloudflare's proxy; otherwise auth routes fail with 500 `UntrustedHost`. |
-| `AI_PROVIDER` | Optional | `gemini` (default), `openai`, or `anthropic`. Unset → auto-select: `gemini` if `GEMINI_API_KEY` is set, otherwise `openai` if `OPENAI_API_KEY` is set, otherwise `anthropic`. |
-| `GEMINI_API_KEY` | ✅ (gemini) | Google Gemini key for analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
+| `AI_PROVIDER` | Optional | `kaya` (default), `openai`, `gemini`, or `anthropic`. Unset → auto-select: the kaya/openai OpenAI-compatible path if `OPENAI_API_KEY` is set, otherwise `gemini` if `GEMINI_API_KEY` is set, otherwise `anthropic`. An explicit provider always wins (no silent fallback). |
+| `OPENAI_API_KEY` | ✅ (kaya/openai) | Kaya AI / OpenAI-compatible key for analyze + handoff generation (Bearer auth). Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
+| `OPENAI_BASE_URL` | Optional | Kaya AI gateway base URL — default `https://kayaai.ir/api` (do NOT append `/v1`; `${baseURL}/chat/completions` is called). |
+| `OPENAI_MODEL` | Optional | Default `deepseek/deepseek-v4-flash` for Kaya, `gpt-4o-mini` for plain OpenAI. |
+| `GEMINI_API_KEY` | Only if `AI_PROVIDER=gemini` | Google Gemini key for analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
 | `GEMINI_MODEL` | Optional | Default `gemini-4-hydrogen`. |
 | `GEMINI_BASE_URL` | Optional | Default `https://generativelanguage.googleapis.com/v1beta/interactions` (Interactions API). |
-| `OPENAI_API_KEY` | Only if `AI_PROVIDER=openai` | Analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
-| `OPENAI_MODEL` | Optional | Default `gpt-4o-mini`. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Only if `AI_PROVIDER=anthropic` | Default model `claude-sonnet-4-5`. |
 | `ALLOW_MOCK_AI` | Must be unset | Test-only deterministic mock; honoured only with `NODE_ENV=test`. |
 | `REDIS_URL` + `RATE_LIMIT_STORE` | Optional | Shared rate-limit counters (`RATE_LIMIT_STORE=redis`). Unset → per-instance in-memory counters. |

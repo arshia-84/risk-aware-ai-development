@@ -27,12 +27,13 @@ describe("POST /api/projects/analyze", () => {
     expect(json.source).toBe("mock");
   });
 
-  it("fails loudly with 503 AI_NOT_CONFIGURED when no AI key is set and the test mock is off", async () => {
+  it("fails loudly with 503 AI_NOT_CONFIGURED when kaya has no key and the test mock is off", async () => {
     vi.stubEnv("ALLOW_MOCK_AI", "false");
-    vi.stubEnv("GEMINI_API_KEY", "");
+    // A different provider's key must not silently configure Kaya.
+    vi.stubEnv("GEMINI_API_KEY", "gemini-must-not-be-used");
     vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("ANTHROPIC_API_KEY", "");
-    vi.stubEnv("AI_PROVIDER", "openai");
+    vi.stubEnv("AI_PROVIDER", "kaya");
 
     const res = await POST(makeRequest({ prompt: "Add Stripe payment processing with RBAC admin controls" }));
     expect(res.status).toBe(503);

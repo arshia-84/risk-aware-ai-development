@@ -13,7 +13,7 @@ import { clampScore, MEDIUM_MIN_SCORE, tierFromScore, tierAtLeast } from "./scor
 
 /** Pinned HIGH patterns — spec 02 keyword list (with plurals/stems for auth/payment). */
 export const HIGH_RISK_PATTERN =
-  /\bauth\w*\b|\boauth\w*\b|\bjwt\w*\b|\bsession\w*\b|\bstripe\w*\b|\bbilling\w*\b|\bpayment\w*\b|\brbac\w*\b|\bencrypt\w*\b/i;
+  /\bauth\w*\b|\boauth\w*\b|\bjwt\w*\b|\bsession\w*\b|\btoken\w*\b|\bstripe\w*\b|\bbilling\w*\b|\bpayment\w*\b|\brbac\w*\b|\brole-based access control\b|\bencrypt\w*\b/i;
 
 /** Forced ≥ MEDIUM patterns — spec 02 keyword list. */
 export const MEDIUM_RISK_PATTERN =

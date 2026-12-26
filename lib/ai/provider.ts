@@ -4,17 +4,23 @@
 // (`lib/risk/llm.ts`) and handoff-prompt generation (`lib/ai/llmHandoff.ts`) —
 // and both go through here so the rules live in one place:
 //
-//   * A REAL API key is required in dev and production. Google Gemini is the
-//     default provider (`AI_PROVIDER=gemini`, `GEMINI_API_KEY`, `GEMINI_MODEL`,
-//     `GEMINI_BASE_URL`) via the Interactions API; OpenAI (`AI_PROVIDER=openai`)
-//     and Anthropic (`AI_PROVIDER=anthropic`) remain supported alternatives.
-//     When `AI_PROVIDER` is unset the provider is auto-selected: `gemini` if
-//     `GEMINI_API_KEY` is set, otherwise `openai` if `OPENAI_API_KEY` is set,
-//     otherwise `anthropic` if `ANTHROPIC_API_KEY` is set.
+//   * A REAL API key is required in dev and production. Kaya AI is the
+//     default provider (`AI_PROVIDER=kaya`) — an Iranian OpenAI-compatible
+//     gateway (`https://kayaai.ir/api`). It shares the OpenAI transport:
+//     `OPENAI_API_KEY` (Bearer auth) + `OPENAI_BASE_URL` (default
+//     https://kayaai.ir/api) + `OPENAI_MODEL` (default
+//     deepseek/deepseek-v4-flash). Plain OpenAI (`AI_PROVIDER=openai`,
+//     `OPENAI_API_KEY`) and Google Gemini (`AI_PROVIDER=gemini`,
+//     `GEMINI_API_KEY`) and Anthropic (`AI_PROVIDER=anthropic`) remain
+//     supported alternatives.
+//     When `AI_PROVIDER` is unset the provider is auto-selected: `openai`
+//     (covers kaya/openai) if `OPENAI_API_KEY` is set, otherwise `gemini` if
+//     `GEMINI_API_KEY` is set, otherwise `anthropic` if `ANTHROPIC_API_KEY`
+//     is set; with no usable key at all it defaults to `kaya` (unconfigured).
 //   * With no usable key the callers fail loudly with `AiNotConfiguredError`
 //     (HTTP 503 `AI_NOT_CONFIGURED`) — there is NO silent mock/heuristic
 //     fallback outside tests, and no silent cross-provider fallback: selecting
-//     `AI_PROVIDER=gemini` without `GEMINI_API_KEY` fails even when an OpenAI
+//     `AI_PROVIDER=kaya` without `OPENAI_API_KEY` fails even when a Gemini
 //     key happens to be present.
 //   * A deterministic mock exists ONLY for tests: it is honoured when BOTH
 //     `ALLOW_MOCK_AI=true` AND `NODE_ENV=test`. In dev/production the flags
@@ -22,16 +28,18 @@
 //   * All providers are called with native `fetch` (no Node-only SDKs), so the
 //     same code runs on Node.js and on Cloudflare Workers (`nodejs_compat`).
 //   * Provider HTTP failures surface clear error codes instead of generic
-//     500s: 401/403 → `AI_AUTH_ERROR`, 429 → `AI_RATE_LIMITED`, 5xx →
-//     `AI_REQUEST_FAILED` (all HTTP 502 from this process).
+//     500s: 401/403 → `AI_AUTH_ERROR`, 429 → `AI_RATE_LIMITED`,
+//     timeout → `AI_TIMEOUT`, 5xx → `AI_REQUEST_FAILED` (all HTTP 502 from
+//     this process).
 
-export type AiProviderId = "gemini" | "openai" | "anthropic";
+export type AiProviderId = "kaya" | "openai" | "gemini" | "anthropic";
 
 /** Machine-readable AI failure codes surfaced to API clients. */
 export type AiErrorCode =
   | "AI_NOT_CONFIGURED"
   | "AI_AUTH_ERROR"
   | "AI_RATE_LIMITED"
+  | "AI_TIMEOUT"
   | "AI_REQUEST_FAILED"
   | "AI_UPSTREAM_FAILED";
 
@@ -40,7 +48,7 @@ export interface AiConfig {
   /** The resolved API key, or null when unset/placeholder. */
   apiKey: string | null;
   model: string;
-  /** Provider endpoint override (Gemini only; defaults to the Interactions API). */
+  /** Provider endpoint base (kaya/openai/gemini only; undefined for anthropic). */
   baseUrl?: string;
   /** True when a real key for the selected provider is configured. */
   configured: boolean;
@@ -49,6 +57,13 @@ export interface AiConfig {
 export const GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen";
 export const GEMINI_DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 
+/** Kaya AI — Iranian OpenAI-compatible gateway (default provider). */
+export const KAYA_DEFAULT_BASE_URL = "https://kayaai.ir/api";
+export const KAYA_DEFAULT_MODEL = "deepseek/deepseek-v4-flash";
+
+/** Conventional OpenAI base URL (the `/v1` segment lives here, not in the path joiner). */
+export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+
 /** Raised when no AI provider key is configured (and the test mock is off). */
 export class AiNotConfiguredError extends Error {
   readonly code = "AI_NOT_CONFIGURED";
@@ -56,7 +71,7 @@ export class AiNotConfiguredError extends Error {
   constructor(message?: string) {
     super(
       message ??
-        "AI is not configured. Set GEMINI_API_KEY (default provider, AI_PROVIDER=gemini) or AI_PROVIDER=openai with OPENAI_API_KEY, then restart the server.",
+        "AI is not configured. Set OPENAI_API_KEY (default provider, AI_PROVIDER=kaya) or AI_PROVIDER=gemini with GEMINI_API_KEY, then restart the server.",
     );
     this.name = "AiNotConfiguredError";
   }
@@ -77,30 +92,45 @@ function usableKey(value: string | undefined): string | null {
   const trimmed = value?.trim().replace(/^["']|["']$/g, "");
   if (!trimmed) return null;
   // Template placeholders from .env.example must never be treated as real keys.
-  if (/placeholder/i.test(trimmed)) return null;
+  if (/placeholder|replace[-_]?me|\.\.\.$/i.test(trimmed)) return null;
   return trimmed;
 }
 
 /**
- * Resolves the active provider. An explicit `AI_PROVIDER` (gemini | openai |
- * anthropic) always wins — there is no silent fallback to another provider
- * when the selected one is unconfigured. When unset, auto-select: gemini if
- * `GEMINI_API_KEY` is set, otherwise openai if `OPENAI_API_KEY` is set,
- * otherwise anthropic if `ANTHROPIC_API_KEY` is set. With no usable key at
- * all, defaults to `gemini` (unconfigured) so the failure message points at
+ * Resolves the active provider. An explicit `AI_PROVIDER` (kaya | openai |
+ * gemini | anthropic) always wins — there is no silent fallback to another
+ * provider when the selected one is unconfigured. When unset, auto-select:
+ * `openai` (covers the kaya/openai OpenAI-compatible path) if
+ * `OPENAI_API_KEY` is set, otherwise `gemini` if `GEMINI_API_KEY` is set,
+ * otherwise `anthropic` if `ANTHROPIC_API_KEY` is set. With no usable key at
+ * all, defaults to `kaya` (unconfigured) so the failure message points at
  * the primary provider.
  */
 export function resolveAiProvider(env: Record<string, string | undefined> = process.env): AiProviderId {
   const explicit = (env.AI_PROVIDER ?? "").trim().toLowerCase();
-  if (explicit === "gemini" || explicit === "openai" || explicit === "anthropic") return explicit;
-  if (usableKey(env.GEMINI_API_KEY)) return "gemini";
+  if (explicit === "kaya" || explicit === "openai" || explicit === "gemini" || explicit === "anthropic") {
+    return explicit;
+  }
   if (usableKey(env.OPENAI_API_KEY)) return "openai";
+  if (usableKey(env.GEMINI_API_KEY)) return "gemini";
   if (usableKey(env.ANTHROPIC_API_KEY)) return "anthropic";
-  return "gemini";
+  return "kaya";
 }
 
 export function getAiConfig(env: Record<string, string | undefined> = process.env): AiConfig {
   const provider = resolveAiProvider(env);
+  if (provider === "kaya" || provider === "openai") {
+    const apiKey = usableKey(env.OPENAI_API_KEY);
+    const defaultBase = provider === "kaya" ? KAYA_DEFAULT_BASE_URL : OPENAI_DEFAULT_BASE_URL;
+    const defaultModel = provider === "kaya" ? KAYA_DEFAULT_MODEL : "gpt-4o-mini";
+    return {
+      provider,
+      apiKey,
+      model: env.OPENAI_MODEL?.trim() || defaultModel,
+      baseUrl: env.OPENAI_BASE_URL?.trim() || defaultBase,
+      configured: apiKey !== null,
+    };
+  }
   if (provider === "gemini") {
     const apiKey = usableKey(env.GEMINI_API_KEY);
     return {
@@ -111,20 +141,11 @@ export function getAiConfig(env: Record<string, string | undefined> = process.en
       configured: apiKey !== null,
     };
   }
-  if (provider === "anthropic") {
-    const apiKey = usableKey(env.ANTHROPIC_API_KEY);
-    return {
-      provider,
-      apiKey,
-      model: env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-4-5",
-      configured: apiKey !== null,
-    };
-  }
-  const apiKey = usableKey(env.OPENAI_API_KEY);
+  const apiKey = usableKey(env.ANTHROPIC_API_KEY);
   return {
     provider,
     apiKey,
-    model: env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
+    model: env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-4-5",
     configured: apiKey !== null,
   };
 }
@@ -142,6 +163,8 @@ export function getAiStatus(env: Record<string, string | undefined> = process.en
   configured: boolean;
   provider: AiProviderId;
   model: string;
+  /** Whether the active provider has a (non-empty) base URL configured. */
+  baseUrlPresent: boolean;
   mockEnabled: boolean;
 } {
   const config = getAiConfig(env);
@@ -149,6 +172,7 @@ export function getAiStatus(env: Record<string, string | undefined> = process.en
     configured: config.configured,
     provider: config.provider,
     model: config.model,
+    baseUrlPresent: Boolean(config.baseUrl),
     mockEnabled: isMockAiEnabled(env),
   };
 }
@@ -166,7 +190,8 @@ export interface AiChatOptions {
   fetchFn?: typeof fetch;
 }
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+/** Default request timeout (ms). Providers that time out are mapped to AI_TIMEOUT. */
+const DEFAULT_TIMEOUT_MS = 25_000;
 
 function stripJsonFences(text: string): string {
   const trimmed = text.trim();
@@ -175,10 +200,21 @@ function stripJsonFences(text: string): string {
 }
 
 const PROVIDER_LABEL: Record<AiProviderId, string> = {
-  gemini: "Gemini",
+  kaya: "Kaya AI",
   openai: "OpenAI",
+  gemini: "Gemini",
   anthropic: "Anthropic",
 };
+
+/**
+ * Joins a provider base URL with the chat completions path, producing exactly
+ * `${baseUrl}/chat/completions` with no double slashes and without injecting a
+ * `/v1` segment (the `/v1` belongs to the OpenAI default base URL only).
+ */
+function completionsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  return `${trimmed}/chat/completions`;
+}
 
 /**
  * Maps a non-2xx provider response to a clear, machine-readable error code:
@@ -200,6 +236,13 @@ function throwForProviderStatus(provider: AiProviderId, status: number): never {
     throw new AiUpstreamError(`${label} request failed: HTTP ${status}`, "AI_REQUEST_FAILED");
   }
   throw new AiUpstreamError(`${label} request failed: HTTP ${status}`);
+}
+
+/** True for abort/timeout errors surfaced when the request signal fires. */
+function isAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError" || error.name === "TimeoutError") return true;
+  return /abort|timeout/i.test(error.message);
 }
 
 // ── Gemini (Interactions API) ───────────────────────────────────────────────
@@ -280,9 +323,18 @@ async function callGemini(config: AiConfig, options: AiChatOptions, signal: Abor
   return text;
 }
 
-async function callOpenAi(config: AiConfig, options: AiChatOptions, signal: AbortSignal): Promise<string> {
+// ── OpenAI-compatible (Kaya AI + OpenAI) ────────────────────────────────────
+// POST { model, messages, ... } to `${baseUrl}/chat/completions` with the
+// `Authorization: Bearer` header. Kaya AI is an OpenAI-compatible gateway, so
+// the same transport serves both `AI_PROVIDER=kaya` (base URL
+// https://kayaai.ir/api, model deepseek/deepseek-v4-flash) and
+// `AI_PROVIDER=openai` (base URL https://api.openai.com/v1).
+
+async function callOpenAiCompatible(config: AiConfig, options: AiChatOptions, signal: AbortSignal): Promise<string> {
   const fetcher = options.fetchFn ?? globalThis.fetch;
-  const res = await fetcher("https://api.openai.com/v1/chat/completions", {
+  const baseUrl = config.baseUrl ?? (config.provider === "kaya" ? KAYA_DEFAULT_BASE_URL : OPENAI_DEFAULT_BASE_URL);
+  const url = completionsUrl(baseUrl);
+  const res = await fetcher(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -300,12 +352,12 @@ async function callOpenAi(config: AiConfig, options: AiChatOptions, signal: Abor
       ],
     }),
   });
-  if (!res.ok) throwForProviderStatus("openai", res.status);
+  if (!res.ok) throwForProviderStatus(config.provider, res.status);
   const data = (await res.json().catch(() => null)) as
     | { choices?: Array<{ message?: { content?: string } }> }
     | null;
   const content = data?.choices?.[0]?.message?.content;
-  if (!content || !content.trim()) throw new AiUpstreamError("OpenAI returned no message content");
+  if (!content || !content.trim()) throw new AiUpstreamError("Provider returned no message content");
   return content;
 }
 
@@ -345,6 +397,8 @@ async function callAnthropic(config: AiConfig, options: AiChatOptions, signal: A
 
 function notConfiguredMessage(provider: AiProviderId): string {
   switch (provider) {
+    case "kaya":
+      return "AI is not configured. Set OPENAI_API_KEY (AI_PROVIDER=kaya) and restart the server.";
     case "gemini":
       return "AI is not configured. Set GEMINI_API_KEY (AI_PROVIDER=gemini) and restart the server.";
     case "anthropic":
@@ -365,21 +419,24 @@ export async function aiChatText(options: AiChatOptions): Promise<string> {
   const config = getAiConfig(env);
   if (!config.configured || !config.apiKey) throw new AiNotConfiguredError(notConfiguredMessage(config.provider));
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   try {
     const raw =
       config.provider === "gemini"
-        ? await callGemini(config, options, controller.signal)
+        ? await callGemini(config, options, signal)
         : config.provider === "anthropic"
-          ? await callAnthropic(config, options, controller.signal)
-          : await callOpenAi(config, options, controller.signal);
+          ? await callAnthropic(config, options, signal)
+          : await callOpenAiCompatible(config, options, signal);
     return options.jsonMode ? stripJsonFences(raw) : raw;
   } catch (error) {
     if (error instanceof AiNotConfiguredError || error instanceof AiUpstreamError) throw error;
+    if (isAbortError(error)) {
+      throw new AiUpstreamError(
+        `${PROVIDER_LABEL[config.provider]} request timed out after ${options.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms`,
+        "AI_TIMEOUT",
+      );
+    }
     const detail = error instanceof Error ? error.message : String(error);
     throw new AiUpstreamError(`${PROVIDER_LABEL[config.provider]} request failed: ${detail}`);
-  } finally {
-    clearTimeout(timer);
   }
 }

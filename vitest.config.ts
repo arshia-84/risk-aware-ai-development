@@ -25,6 +25,7 @@ export default defineConfig({
           include: [
             "tests/risk/**/*.test.ts",
             "tests/governance/**/*.test.ts",
+            "tests/ai/**/*.test.ts",
             "tests/api/**/*.test.ts",
             "tests/security/**/*.test.ts",
             "tests/e2e/**/*.test.ts",
