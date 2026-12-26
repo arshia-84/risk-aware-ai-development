@@ -18,25 +18,22 @@ import { getAiStatus } from "@lib/ai/provider";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
 import { getRateLimitConfig, loadRedisConstructor } from "@lib/security/rateLimit";
 
-// Cloudflare Pages/Workers: the @cloudflare/next-on-pages adapter refuses to
-// build any non-static route that is not explicitly on the Edge runtime
-// (`export const runtime = "edge"`). Every route/page below therefore opts
-// into Edge; Node-only modules are either absent (bcryptjs, Web Crypto,
-// Neon serverless driver) or reached only via `lib/nodeBuiltins.ts`
-// (`process.getBuiltinModule` — never a static `node:` import, which the
-// Edge bundler cannot resolve), degrading to in-memory fallbacks off-Node.
-// `nodejs_compat` stays enabled for the Node APIs the runtime provides
-// (see wrangler.toml / DEPLOYMENT.md).
-export const runtime = "edge";
+// Cloudflare Workers deployment via @opennextjs/cloudflare (OpenNext, see
+// DEPLOYMENT.md): routes/pages run on the Node.js runtime provided by the
+// `nodejs_compat` flag. OpenNext does not support the Edge runtime, so this
+// file deliberately does NOT opt into the Edge runtime.
+// Prisma (client engine + Neon adapter, lib/prisma.ts), bcryptjs and the
+// lazily-loaded Node builtins (lib/nodeBuiltins.ts) work under that runtime,
+// degrading to in-memory fallbacks where a builtin is unavailable.
 
 export const dynamic = "force-dynamic";
 
 type RedisHealth = "ok" | "error" | "not_configured";
 
 // Module-load timestamp backing `uptimeSeconds` below. `process.uptime()`
-// throws in the Edge runtime ("A Node.js API is used (process.uptime) which
-// is not supported in the Edge Runtime"), so uptime is derived from
-// `Date.now()` instead — available in every runtime this route runs on.
+// is unavailable/throwing in some runtimes (historically the Edge runtime:
+// "A Node.js API is used (process.uptime) which is not supported"), so
+// uptime is derived from `Date.now()` instead — available everywhere.
 const MODULE_LOADED_AT_MS = Date.now();
 
 interface PingClient {
@@ -51,9 +48,9 @@ async function pingRedis(redisUrl: string): Promise<RedisHealth> {
   let client: PingClient | null = null;
   try {
     // Loaded via `loadRedisConstructor` (runtime-variable specifier) so the
-    // Cloudflare/Next-on-Pages Edge build never tries to resolve ioredis and
-    // its Node core deps (`dns`/`net`/`tls`), which are unavailable there.
-    // On Edge the import rejects and this check reports `redis: "error"`
+    // OpenNext/Workers build never tries to resolve ioredis and its Node
+    // core deps (`dns`/`net`/`tls`), which cannot run in workerd.
+    // In Workers the load rejects and this check reports `redis: "error"`
     // (the documented fallback); on Node/Docker it is a normal dynamic import.
     const Redis = await loadRedisConstructor();
     client = new Redis(redisUrl, {

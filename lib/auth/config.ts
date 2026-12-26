@@ -41,7 +41,7 @@ function isRole(value: unknown): value is Role {
 
 /**
  * Host trust (Auth.js `UntrustedHost` guard). ALWAYS trusted in this deployment:
- * the app is served from a single origin behind Cloudflare Pages' proxy, which
+ * the app is served from a single origin behind Cloudflare's proxy, which
  * owns/rewrites the Host header. Auth.js throws `UntrustedHost` (HTTP 500 on
  * every auth route — failed logins) when the forwarded host is not trusted, which
  * is exactly the production failure this fixes. `NEXTAUTH_URL` should still be
@@ -53,7 +53,7 @@ function isRole(value: unknown): value is Role {
 export function resolveTrustHost(env: NodeJS.ProcessEnv = process.env): boolean {
   if (getPinnedAppUrl(env)) return true;
   if ((env.AUTH_TRUST_HOST ?? "").trim().toLowerCase() === "true") return true;
-  // Single-origin Cloudflare Pages deployment behind Cloudflare's proxy: trust
+  // Single-origin Cloudflare Workers deployment behind Cloudflare's proxy: trust
   // the forwarded host rather than 500-ing every auth request (see above).
   // Local development is covered by the same rule.
   return true;

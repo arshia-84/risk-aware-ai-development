@@ -214,26 +214,25 @@ export type RedisConstructorLike = new (url: string, options: Record<string, unk
 
 // ioredis is loaded exclusively through Node's own module loader
 // (`node:module`'s `createRequire`, reached via `lib/nodeBuiltins.ts`), never
-// through a static or dynamic `import` specifier. That is deliberate: BOTH
-// bundlers in the Cloudflare build fail the whole build on a literal
-// specifier — webpack cannot resolve ioredis' Node core deps
-// (`dns`/`net`/`tls`) for Edge, and the @cloudflare/next-on-pages esbuild
-// pass (whose externals are fixed to `node:*`/`cloudflare:*`) reports
-// `Could not resolve "ioredis"` even for `webpackIgnore` imports (and the
-// webpack minifier folds runtime-assembled specifiers back to literals). A
-// `createRequire` call is invisible to both, so they bundle the *loader*
-// and leave the package itself to Node at runtime. On Edge there is no Node
-// module loader, so this throws and callers fall back exactly as documented
-// in DEPLOYMENT.md (in-memory counter here, `redis: "error"` in
-// /api/health); Redis-backed limiting is a Node/Docker feature.
+// through a static or dynamic `import` specifier. That is deliberate: the
+// bundlers in the Cloudflare build fail on a literal specifier — webpack
+// cannot resolve ioredis' Node core deps (`dns`/`net`/`tls`) for the
+// Workers/Edge-style bundles, and the OpenNext esbuild pass reports
+// `Could not resolve "ioredis"` for scripted imports alike. A
+// `createRequire` call is invisible to them, so they bundle the *loader*.
+// In the Workers runtime there is no usable Node module loader for ioredis
+// (its `dns`/`net`/`tls` deps cannot run in workerd), so this throws and
+// callers fall back exactly as documented in DEPLOYMENT.md (in-memory
+// counter here, `redis: "error"` in /api/health); Redis-backed limiting is
+// a Node/Docker feature.
 interface NodeModuleBuiltin {
   createRequire?: (filename: string) => (id: string) => unknown;
 }
 
 function currentModuleFilename(): string {
   try {
-    // Present in webpack's CJS server chunks and in vite-node; absent on
-    // Edge, where the cwd-based fallback below is never reached because
+    // Present in webpack's CJS server chunks and in vite-node; absent in
+    // Workers, where the cwd-based fallback below is never reached because
     // `loadNodeBuiltin("node:module")` already returned null.
     return typeof __filename === "string" && __filename ? __filename : `${safeCwd()}/package.json`;
   } catch {
@@ -245,7 +244,7 @@ function currentModuleFilename(): string {
 export async function loadRedisConstructor(): Promise<RedisConstructorLike> {
   const moduleBuiltin = loadNodeBuiltin("node:module") as NodeModuleBuiltin | null;
   if (!moduleBuiltin?.createRequire) {
-    throw new Error('ioredis unavailable: no Node module loader in this runtime (Edge); use RATE_LIMIT_STORE=memory.');
+    throw new Error('ioredis unavailable: no Node module loader in this runtime (Workers); use RATE_LIMIT_STORE=memory.');
   }
   const requireRedis = moduleBuiltin.createRequire(currentModuleFilename());
   const loaded: unknown = requireRedis("ioredis");

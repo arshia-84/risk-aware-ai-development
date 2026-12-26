@@ -1,5 +1,6 @@
-// Route protection (Phase 6). Runs on the Edge runtime, so it uses the edge-safe
-// config only (no Prisma/bcrypt).
+// Route protection (Phase 6). Next.js middleware runs on the Edge runtime
+// (OpenNext bundles it separately from the Node-runtime routes), so it uses
+// the edge-safe config only (no Prisma/bcrypt).
 //
 // Protected: / (the workspace), /dashboard and /dashboard/*, /demo and /demo/*.
 // An unauthenticated request is redirected to /login?callbackUrl=<original path>.

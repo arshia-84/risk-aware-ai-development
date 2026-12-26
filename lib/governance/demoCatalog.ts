@@ -174,7 +174,7 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
   try {
     exists = nodeExistsSync(filePath);
   } catch {
-    return; // Filesystem unavailable (e.g. Edge runtime): registry stays in-memory.
+    return; // Filesystem unavailable (e.g. Cloudflare Workers): registry stays in-memory.
   }
   if (!exists) return;
   try {

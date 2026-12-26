@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Cloudflare Workers configuration for the @opennextjs/cloudflare
+  // (OpenNext) deployment — see DEPLOYMENT.md, "Option C — Cloudflare
+  // Workers + Neon". Build with `npx opennextjs-cloudflare build`
+  // (`npm run build:worker`), which writes the Worker entry point and
+  // static assets under .open-next/, then deploy with
+  // `npx wrangler deploy` (`npm run deploy:worker`).
+  //
+  // Secrets (DATABASE_URL, NEXTAUTH_SECRET, OPENAI_API_KEY, ...) are NOT
+  // committed here: set them with `wrangler secret put <NAME>` (or the
+  // dashboard's Worker secrets). DIRECT_URL is intentionally absent —
+  // migrations run locally against the direct (unpooled) Neon endpoint
+  // (see DEPLOYMENT.md). NODE_VERSION=22 is set as a build environment
+  // variable on the build machine / Workers Builds.
+  "name": "risk-aware-ai-development",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2025-06-01",
+  // nodejs_compat: provides the Node.js APIs the Next.js Node runtime
+  // touches (process.env, process.getBuiltinModule, ...) inside Workers.
+  // Requires compatibility_date >= 2024-09-23. The Prisma client still
+  // needs the client engine + Neon driver adapter (lib/prisma.ts) because
+  // Workers has no Rust engine binary or filesystem; bcryptjs is pure JS.
+  // global_fetch_strictly_public: the app only fetches public HTTPS
+  // endpoints (Neon, OpenAI/Anthropic) — private/local addresses are never
+  // valid fetch targets from a Worker.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+  },
+  // Self-reference service used by OpenNext for cache handling; the service
+  // name is this Worker's own name.
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "risk-aware-ai-development",
+    },
+  ],
+  "observability": {
+    "enabled": true,
+  },
+}

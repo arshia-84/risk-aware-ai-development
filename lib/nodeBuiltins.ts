@@ -1,30 +1,31 @@
-// Edge-safe access to Node builtins (`node:fs`, `node:fs/promises`, `node:path`).
+// Workers-safe access to Node builtins (`node:fs`, `node:fs/promises`, `node:path`).
 //
 // Why this module exists: the local file fallbacks (JSON audit ledger,
-// analyzed-task registry, local project repository) are imported by Edge
-// routes, so a *static* `import ... from "node:fs"` ends up in the
-// Cloudflare/Next-on-Pages Edge bundle — and that build fails outright with
+// analyzed-task registry, local project repository) are imported by the
+// Workers routes, so a *static* `import ... from "node:fs"` would end up in
+// the OpenNext/Workers bundle — and that build fails outright with
 // `UnhandledSchemeError: Reading from "node:fs" is not handled by plugins`
-// (webpack has no handler for the `node:` scheme in an Edge build, even with
-// the `nodejs_compat` compatibility flag enabled). The flag provides the APIs
-// at *runtime*; it cannot make the Edge *bundler* resolve them.
+// (webpack has no handler for the `node:` scheme in an Edge-style build, and
+// Workers has no filesystem for the module to talk to anyway, even with the
+// `nodejs_compat` compatibility flag enabled). The flag provides the APIs
+// at *runtime*; it cannot make a bundler resolve them or conjure a disk.
 //
 // Instead, the builtins are loaded lazily at call time through
 // `process.getBuiltinModule(id)` (Node >= 22.3; DEPLOYMENT.md pins
 // `NODE_VERSION=22`). Webpack does not trace a plain member-function call, so
-// nothing Node-only enters the Edge bundle, while on Node/Docker the exact
+// nothing Node-only enters the Workers bundle, while on Node/Docker the exact
 // same builtin implementations back the file fallbacks as before.
 //
 // Failure semantics when a builtin is unavailable (Cloudflare Workers):
 //   * The sync `node*Sync` wrappers throw. Every existing call site already
 //     wraps its file access in try/catch and falls back to the in-memory
 //     store (projects repository, analyzed-task registry), so behavior there
-//     is unchanged and now actually reachable on Edge.
+//     is unchanged.
 //   * `getAsyncFs()` returns `null`; `FileAuditLedgerStore` treats that as
 //     "no filesystem here" and degrades to its in-memory store instead of
 //     failing every read/write.
 //   * The path helpers never throw: they delegate to the real `node:path`
-//     when present and to a small POSIX fallback otherwise. On Edge the
+//     when present and to a small POSIX fallback otherwise. In Workers the
 //     resulting strings are only used to derive fallback file names that the
 //     (unavailable) fs layer then refuses to touch.
 
@@ -58,7 +59,7 @@ type ProcessWithBuiltinModule = {
 /**
  * Loads any Node builtin by id (`"node:fs"`, `"node:module"`, …) without a
  * static import, or returns `null` when this runtime has no Node module
- * loader (Cloudflare Edge). Exported for the one other Node-only consumer:
+ * loader (Cloudflare Workers). Exported for the one other Node-only consumer:
  * `ioredis`, loaded via `node:module`'s `createRequire` in
  * `lib/security/rateLimit.ts`.
  */
@@ -118,7 +119,7 @@ function getBuiltinPath(): BuiltinPath | null {
 function requireSyncFs(): SyncFs {
   const fs = getSyncFs();
   if (!fs) {
-    throw new Error('Node builtin "node:fs" is unavailable in this runtime (Edge); local file fallback disabled.');
+    throw new Error('Node builtin "node:fs" is unavailable in this runtime (Workers); local file fallback disabled.');
   }
   return fs;
 }
@@ -127,7 +128,7 @@ function requireAsyncFs(): AsyncFs {
   const fs = getAsyncFs();
   if (!fs) {
     throw new Error(
-      'Node builtin "node:fs/promises" is unavailable in this runtime (Edge); local file fallback disabled.',
+      'Node builtin "node:fs/promises" is unavailable in this runtime (Workers); local file fallback disabled.',
     );
   }
   return fs;
@@ -173,7 +174,7 @@ export function nodeUnlink(path: string): Promise<void> {
   return requireAsyncFs().unlink(path);
 }
 
-/** `process.cwd()` that never throws (some Edge runtimes throw or lack it). */
+/** `process.cwd()` that never throws (some runtimes throw or lack it). */
 export function safeCwd(): string {
   try {
     const proc = (globalThis as { process?: { cwd?: () => string } }).process;
@@ -194,7 +195,7 @@ export function safePid(): number {
 }
 
 // ---------------------------------------------------------------------------
-// POSIX path fallbacks (only used when `node:path` is unavailable, i.e. Edge)
+// POSIX path fallbacks (only used when `node:path` is unavailable, i.e. in Workers)
 // ---------------------------------------------------------------------------
 
 function normalizePosix(path: string): string {

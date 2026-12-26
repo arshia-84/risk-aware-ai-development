@@ -6,16 +6,13 @@ import { redirect } from "next/navigation";
 import { auth } from "@lib/auth/nextauth";
 import { NewAnalysisForm } from "@/components/dashboard/NewAnalysisForm";
 
-// Cloudflare Pages/Workers: the @cloudflare/next-on-pages adapter refuses to
-// build any non-static route that is not explicitly on the Edge runtime
-// (`export const runtime = "edge"`). Every route/page below therefore opts
-// into Edge; Node-only modules are either absent (bcryptjs, Web Crypto,
-// Neon serverless driver) or reached only via `lib/nodeBuiltins.ts`
-// (`process.getBuiltinModule` — never a static `node:` import, which the
-// Edge bundler cannot resolve), degrading to in-memory fallbacks off-Node.
-// `nodejs_compat` stays enabled for the Node APIs the runtime provides
-// (see wrangler.toml / DEPLOYMENT.md).
-export const runtime = "edge";
+// Cloudflare Workers deployment via @opennextjs/cloudflare (OpenNext, see
+// DEPLOYMENT.md): routes/pages run on the Node.js runtime provided by the
+// `nodejs_compat` flag. OpenNext does not support the Edge runtime, so this
+// file deliberately does NOT opt into the Edge runtime.
+// Prisma (client engine + Neon adapter, lib/prisma.ts), bcryptjs and the
+// lazily-loaded Node builtins (lib/nodeBuiltins.ts) work under that runtime,
+// degrading to in-memory fallbacks where a builtin is unavailable.
 
 export const metadata = { title: "New analysis · Risk-Aware AI Development" };
 

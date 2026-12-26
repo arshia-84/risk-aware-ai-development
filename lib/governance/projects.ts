@@ -224,7 +224,7 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
     try {
       exists = nodeExistsSync(filePath);
     } catch {
-      return []; // Filesystem unavailable (e.g. Edge runtime): no local metas.
+      return []; // Filesystem unavailable (e.g. Cloudflare Workers): no local metas.
     }
     if (!exists) return [];
     try {
@@ -268,7 +268,7 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
       nodeWriteFileSync(tmpPath, `${JSON.stringify({ version: 1, projects: metas }, null, 2)}\n`);
       nodeRenameSync(tmpPath, filePath);
     } catch {
-      // Filesystem unavailable/read-only (e.g. Edge runtime): keep the metas in
+      // Filesystem unavailable/read-only (e.g. Cloudflare Workers): keep the metas in
       // the in-memory map so local mode stays functional per-process. The
       // database (lib/prisma.ts) remains the production store.
       const map = getMemoryProjects();

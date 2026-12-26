@@ -11,9 +11,9 @@
 // The fallback exists for environments without a reachable PostgreSQL (local
 // dev without DATABASE_URL, tests). It is *documented* and surfaced by
 // `GET /api/projects/[id]/audit`, which reports which store answered. The
-// Prisma path uses the centralized Edge-compatible client from `lib/prisma.ts`
+// Prisma path uses the centralized Workers-compatible client from `lib/prisma.ts`
 // (Neon serverless driver adapter + Rust-free client engine), so the same code
-// runs on Node and on Cloudflare's Edge runtime.
+// runs on Node (Docker/dev/tests) and on Cloudflare Workers (OpenNext).
 //
 // Tests inject a runtime with `setGovernanceRuntime(...)`.
 //
@@ -142,7 +142,7 @@ async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRu
 
   let client: PrismaLikeClient | null = null;
   try {
-    // Centralized Edge-compatible client (Neon driver adapter + client
+    // Centralized Workers-compatible client (Neon driver adapter + client
     // engine) — the only `PrismaClient` construction site is `lib/prisma.ts`.
     // Dynamic import keeps a missing/un-generated client on the fallback path.
     const { getPrismaClient } = await import("../prisma");
