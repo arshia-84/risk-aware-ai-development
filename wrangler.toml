@@ -14,8 +14,11 @@
 
 name = "risk-aware-ai-development"
 compatibility_date = "2025-06-01"
-# nodejs_compat: provides the Node.js APIs the Edge build still touches
-# (e.g. node:fs imports in the local-fallback stores, process.env) on
-# Cloudflare's runtime. Requires compatibility_date >= 2024-09-23.
+# nodejs_compat: provides the Node.js APIs the Edge runtime still touches
+# (process.env and friends) on Cloudflare. The local-fallback stores do NOT
+# statically import node:fs/node:path (the Edge bundler cannot resolve the
+# `node:` scheme); they load builtins lazily via lib/nodeBuiltins.ts
+# (process.getBuiltinModule) and degrade to in-memory stores on Edge.
+# Requires compatibility_date >= 2024-09-23.
 compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = ".vercel/output/static"

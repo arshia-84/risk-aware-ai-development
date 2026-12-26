@@ -11,8 +11,20 @@
 // Every implementation computes `prevHash`/`entryHash` *inside* `append()` while
 // holding a store-level lock, so concurrent approvals cannot fork the chain.
 
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
+import {
+  dirnamePath,
+  getAsyncFs,
+  joinPath,
+  nodeMkdir,
+  nodeReadFile,
+  nodeRename,
+  nodeUnlink,
+  nodeWriteFile,
+  relativePath,
+  resolvePath,
+  safeCwd,
+  safePid,
+} from "../nodeBuiltins";
 import { chainEntry } from "./hashChain";
 import type { AuditEntry, AuditEntryDraft, AuditStoreInfo } from "./types";
 
@@ -122,7 +134,7 @@ export interface FileAuditLedgerStoreOptions {
   filePath?: string;
 }
 
-export const DEFAULT_LEDGER_PATH = path.join(".governance", "audit-ledger.json");
+export const DEFAULT_LEDGER_PATH = joinPath(".governance", "audit-ledger.json");
 
 /**
  * JSON-file ledger used when PostgreSQL/Prisma is unavailable (sandbox default).
@@ -138,10 +150,10 @@ export class FileAuditLedgerStore implements AuditLedgerStore {
   private readonly queue = new SerialQueue();
 
   constructor(options: FileAuditLedgerStoreOptions = {}) {
-    this.filePath = path.resolve(process.cwd(), options.filePath ?? DEFAULT_LEDGER_PATH);
+    this.filePath = resolvePath(safeCwd(), options.filePath ?? DEFAULT_LEDGER_PATH);
     this.info = {
       kind: "file",
-      description: `Local JSON audit ledger at ${path.relative(process.cwd(), this.filePath) || this.filePath} (Prisma/PostgreSQL unavailable).`,
+      description: `Local JSON audit ledger at ${relativePath(safeCwd(), this.filePath) || this.filePath} (Prisma/PostgreSQL unavailable).`,
       durable: true,
     };
   }
@@ -154,9 +166,15 @@ export class FileAuditLedgerStore implements AuditLedgerStore {
   }
 
   private async read(): Promise<InMemoryAuditLedgerStore> {
+    // No filesystem in this runtime (Cloudflare Edge without a reachable
+    // database): degrade to the in-memory store, mirroring the sync local
+    // fallbacks in `lib/governance/{projects,demoCatalog}.ts`. On Node the
+    // builtin is present and the corrupt-ledger fail-loud behavior below is
+    // unchanged.
+    if (!getAsyncFs()) return new InMemoryAuditLedgerStore();
     let raw: string;
     try {
-      raw = await readFile(this.filePath, "utf8");
+      raw = await nodeReadFile(this.filePath);
     } catch (error) {
       if (isNotFound(error)) return new InMemoryAuditLedgerStore();
       throw new Error(`Unable to read the audit ledger at ${this.filePath}: ${(error as Error).message}`);
@@ -179,14 +197,17 @@ export class FileAuditLedgerStore implements AuditLedgerStore {
   }
 
   private async persist(store: InMemoryAuditLedgerStore): Promise<void> {
+    // Edge/no-filesystem: entries already live in the in-memory store above;
+    // there is simply nowhere durable to write them (see `read()`).
+    if (!getAsyncFs()) return;
     const entries = await store.list();
-    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    await mkdir(path.dirname(this.filePath), { recursive: true });
+    const tmpPath = `${this.filePath}.${safePid()}.${Date.now()}.tmp`;
+    await nodeMkdir(dirnamePath(this.filePath));
     try {
-      await writeFile(tmpPath, `${JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), entries }, null, 2)}\n`, "utf8");
-      await rename(tmpPath, this.filePath);
+      await nodeWriteFile(tmpPath, `${JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), entries }, null, 2)}\n`);
+      await nodeRename(tmpPath, this.filePath);
     } catch (error) {
-      await unlink(tmpPath).catch(() => undefined);
+      await nodeUnlink(tmpPath).catch(() => undefined);
       throw error;
     }
   }

@@ -96,15 +96,19 @@ Edge-compatible (see `lib/prisma.ts`):
   seeded ones, verify unchanged on the Edge runtime.
 * `wrangler.toml` (repo root) carries
   `compatibility_flags = ["nodejs_compat"]` and
-  `pages_build_output_dir = ".vercel/output/static"`. API routes no longer pin
-  `runtime = "nodejs"`: plain `next build`/Docker still default to Node.js,
-  while the Pages adapter places them on the Edge runtime. The remaining
-  `node:fs` use is confined to the local (no-database) fallback stores, which
-  degrade to in-memory/no-op on Edge; production runs in Prisma mode.
-  (`node:crypto` was replaced outright: `lib/crypto/sha256.ts` is
-  byte-identical to node:crypto's SHA-256, verified in
-  `tests/security/webCrypto.test.ts`, and `lib/crypto/randomHex.ts` uses the
-  Web Crypto API.)
+  `pages_build_output_dir = ".vercel/output/static"`. Every non-static
+  route/page exports `runtime = "edge"` — the `@cloudflare/next-on-pages`
+  adapter refuses to build any route that is not explicitly on the Edge
+  runtime (plain `next build`/Docker serve the same routes through Next's
+  Edge runtime in-process). There are no static `node:` imports left in
+  Edge-reachable code: the local (no-database) fallback stores load
+  `node:fs`/`node:path` lazily via `lib/nodeBuiltins.ts`
+  (`process.getBuiltinModule`, Node ≥ 22.3 locally — `NODE_VERSION=22`
+  provides a current 22.x) and degrade to in-memory/no-op on Edge, where
+  there is no filesystem; production runs in Prisma mode. (`node:crypto`
+  was replaced outright: `lib/crypto/sha256.ts` is byte-identical to
+  node:crypto's SHA-256, verified in `tests/security/webCrypto.test.ts`,
+  and `lib/crypto/randomHex.ts` uses the Web Crypto API.)
 
 ### Cloudflare Pages settings (exact)
 

@@ -20,8 +20,17 @@
 // in-memory map was only repopulated opportunistically, and a restart (or a
 // cleared map) made `findTask` miss tasks that were safe on disk.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import {
+  dirnamePath,
+  joinPath,
+  nodeExistsSync,
+  nodeMkdirSync,
+  nodeReadFileSync,
+  nodeRenameSync,
+  nodeWriteFileSync,
+  safeCwd,
+  safePid,
+} from "../nodeBuiltins";
 import type { TaskDataSource } from "../audit/types";
 import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
 import type { GovernanceTask } from "./tasks";
@@ -150,9 +159,9 @@ function analyzedTasksFilePath(env: NodeJS.ProcessEnv = process.env): string | n
   if (storeMode === "memory") return null;
   if (env.GOVERNANCE_ANALYZED_TASKS_PATH?.trim()) return env.GOVERNANCE_ANALYZED_TASKS_PATH.trim();
   if (env.GOVERNANCE_AUDIT_LEDGER_PATH?.trim()) {
-    return path.join(path.dirname(env.GOVERNANCE_AUDIT_LEDGER_PATH.trim()), "analyzed-tasks.json");
+    return joinPath(dirnamePath(env.GOVERNANCE_AUDIT_LEDGER_PATH.trim()), "analyzed-tasks.json");
   }
-  return path.join(process.cwd(), ".governance", "analyzed-tasks.json");
+  return joinPath(safeCwd(), ".governance", "analyzed-tasks.json");
 }
 
 let loadedFromDiskForPath: string | null = null;
@@ -163,13 +172,13 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
   loadedFromDiskForPath = filePath;
   let exists = false;
   try {
-    exists = existsSync(filePath);
+    exists = nodeExistsSync(filePath);
   } catch {
     return; // Filesystem unavailable (e.g. Edge runtime): registry stays in-memory.
   }
   if (!exists) return;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+    const parsed: unknown = JSON.parse(nodeReadFileSync(filePath));
     if (!Array.isArray(parsed)) return;
     const map = getRegistryMap();
     for (const raw of parsed) {
@@ -216,11 +225,11 @@ function persistRegistryToDisk(env: NodeJS.ProcessEnv = process.env): void {
   const filePath = analyzedTasksFilePath(env);
   if (!filePath) return;
   try {
-    mkdirSync(path.dirname(filePath), { recursive: true });
+    nodeMkdirSync(dirnamePath(filePath));
     const records = [...getRegistryMap().values()];
-    const tmpPath = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(tmpPath, JSON.stringify(records, null, 2), "utf8");
-    renameSync(tmpPath, filePath);
+    const tmpPath = `${filePath}.${safePid()}.tmp`;
+    nodeWriteFileSync(tmpPath, JSON.stringify(records, null, 2));
+    nodeRenameSync(tmpPath, filePath);
   } catch {
     // Best-effort only; in-memory registry remains active for this process.
   }

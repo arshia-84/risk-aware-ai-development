@@ -18,6 +18,17 @@ import { RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
 import { HandoffPromptSection } from "@/components/handoff/HandoffPromptSection";
 import type { RiskLevel } from "@lib/risk/types";
 
+// Cloudflare Pages/Workers: the @cloudflare/next-on-pages adapter refuses to
+// build any non-static route that is not explicitly on the Edge runtime
+// (`export const runtime = "edge"`). Every route/page below therefore opts
+// into Edge; Node-only modules are either absent (bcryptjs, Web Crypto,
+// Neon serverless driver) or reached only via `lib/nodeBuiltins.ts`
+// (`process.getBuiltinModule` — never a static `node:` import, which the
+// Edge bundler cannot resolve), degrading to in-memory fallbacks off-Node.
+// `nodejs_compat` stays enabled for the Node APIs the runtime provides
+// (see wrangler.toml / DEPLOYMENT.md).
+export const runtime = "edge";
+
 export const metadata = { title: "Project · Risk-Aware AI Development" };
 
 const RISK_RANK: Record<RiskLevel, number> = { LOW: 0, MEDIUM: 1, HIGH: 2 };
