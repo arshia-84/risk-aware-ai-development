@@ -31,6 +31,7 @@
 //   RATE_LIMIT_TRUST_PROXY_HEADERS=true      honour X-Forwarded-For
 
 import { NextResponse } from "next/server";
+import { loadNodeBuiltin, safeCwd } from "../nodeBuiltins";
 
 export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "audit" | "auth";
 
@@ -200,11 +201,64 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
+/** Structural subset of an ioredis client actually used by this module. */
+export interface RedisClientLike {
+  incr(key: string): Promise<number>;
+  pttl(key: string): Promise<number>;
+  expire(key: string, seconds: number): Promise<unknown>;
+  disconnect(): void;
+  on(event: string, listener: () => void): unknown;
+}
+
+export type RedisConstructorLike = new (url: string, options: Record<string, unknown>) => RedisClientLike;
+
+// ioredis is loaded exclusively through Node's own module loader
+// (`node:module`'s `createRequire`, reached via `lib/nodeBuiltins.ts`), never
+// through a static or dynamic `import` specifier. That is deliberate: BOTH
+// bundlers in the Cloudflare build fail the whole build on a literal
+// specifier — webpack cannot resolve ioredis' Node core deps
+// (`dns`/`net`/`tls`) for Edge, and the @cloudflare/next-on-pages esbuild
+// pass (whose externals are fixed to `node:*`/`cloudflare:*`) reports
+// `Could not resolve "ioredis"` even for `webpackIgnore` imports (and the
+// webpack minifier folds runtime-assembled specifiers back to literals). A
+// `createRequire` call is invisible to both, so they bundle the *loader*
+// and leave the package itself to Node at runtime. On Edge there is no Node
+// module loader, so this throws and callers fall back exactly as documented
+// in DEPLOYMENT.md (in-memory counter here, `redis: "error"` in
+// /api/health); Redis-backed limiting is a Node/Docker feature.
+interface NodeModuleBuiltin {
+  createRequire?: (filename: string) => (id: string) => unknown;
+}
+
+function currentModuleFilename(): string {
+  try {
+    // Present in webpack's CJS server chunks and in vite-node; absent on
+    // Edge, where the cwd-based fallback below is never reached because
+    // `loadNodeBuiltin("node:module")` already returned null.
+    return typeof __filename === "string" && __filename ? __filename : `${safeCwd()}/package.json`;
+  } catch {
+    return `${safeCwd()}/package.json`;
+  }
+}
+
+/** Loads the ioredis constructor through Node's loader; throws off-Node. */
+export async function loadRedisConstructor(): Promise<RedisConstructorLike> {
+  const moduleBuiltin = loadNodeBuiltin("node:module") as NodeModuleBuiltin | null;
+  if (!moduleBuiltin?.createRequire) {
+    throw new Error('ioredis unavailable: no Node module loader in this runtime (Edge); use RATE_LIMIT_STORE=memory.');
+  }
+  const requireRedis = moduleBuiltin.createRequire(currentModuleFilename());
+  const loaded: unknown = requireRedis("ioredis");
+  const ctor = (loaded as { default?: RedisConstructorLike })?.default ?? (loaded as RedisConstructorLike);
+  if (typeof ctor !== "function") throw new Error("ioredis unavailable: unexpected module shape.");
+  return ctor;
+}
+
 async function getRedisClient(url: string): Promise<{ incr(key: string): Promise<number>; pttl(key: string): Promise<number>; expire(key: string, seconds: number): Promise<unknown>; disconnect(): void }> {
   const globals = globalThis as RateLimitGlobals;
   const cached = globals[REDIS_KEY];
   if (cached && cached.url === url) return cached.client as never;
-  const { default: Redis } = await import("ioredis");
+  const Redis = await loadRedisConstructor();
   const client = new Redis(url, {
     lazyConnect: true,
     enableOfflineQueue: false,

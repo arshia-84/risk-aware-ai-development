@@ -8,6 +8,26 @@
 
 import bcrypt from "bcryptjs";
 
+// Cloudflare Workers/Edge salt generation. bcryptjs tries, in order: the global
+// Web Crypto API (`crypto.getRandomValues`), the Node `crypto` module, then a
+// registered fallback. On Cloudflare's runtime the global Web Crypto API is
+// present, but the module still statically imports Node's `crypto` (see
+// bcryptjs' ESM entry), and some Edge bundling/runtime combinations do not put
+// `crypto` on the global scope early enough for bcryptjs' feature detection.
+// Registering an explicit `globalThis.crypto.getRandomValues` fallback makes
+// salt generation deterministic on Edge: it can never throw
+// "Neither WebCryptoAPI nor a crypto module is available".
+//
+// The fallback is only reached when both of bcryptjs' built-in sources fail, so
+// it changes nothing in Node/Docker (where `crypto.getRandomValues` also
+// exists) and cannot weaken the PRNG: Web Crypto's getRandomValues is
+// cryptographically secure.
+bcrypt.setRandomFallback((length: number): number[] => {
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes);
+});
+
 export const BCRYPT_COST = 12;
 
 export async function hashPassword(password: string): Promise<string> {

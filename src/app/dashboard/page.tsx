@@ -10,6 +10,17 @@ import { getGovernanceRuntime, resolveProjectRepository } from "@lib/governance/
 import { DeleteProjectButton } from "@/components/dashboard/DeleteProjectButton";
 import { RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
 
+// Cloudflare Pages/Workers: the @cloudflare/next-on-pages adapter refuses to
+// build any non-static route that is not explicitly on the Edge runtime
+// (`export const runtime = "edge"`). Every route/page below therefore opts
+// into Edge; Node-only modules are either absent (bcryptjs, Web Crypto,
+// Neon serverless driver) or reached only via `lib/nodeBuiltins.ts`
+// (`process.getBuiltinModule` — never a static `node:` import, which the
+// Edge bundler cannot resolve), degrading to in-memory fallbacks off-Node.
+// `nodejs_compat` stays enabled for the Node APIs the runtime provides
+// (see wrangler.toml / DEPLOYMENT.md).
+export const runtime = "edge";
+
 export const metadata = { title: "Dashboard · Risk-Aware AI Development" };
 
 function formatDateTime(iso: string): string {

@@ -24,8 +24,17 @@
 // status here is derived from task statuses; `serializeProject` re-derives
 // it with the audit ledger's latest decision per task on top.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import {
+  dirnamePath,
+  joinPath,
+  nodeExistsSync,
+  nodeMkdirSync,
+  nodeReadFileSync,
+  nodeRenameSync,
+  nodeWriteFileSync,
+  safeCwd,
+  safePid,
+} from "../nodeBuiltins";
 import type { PrismaLikeClient } from "../audit/prismaStore";
 import type { AuditEntry } from "../audit/types";
 import type { RiskLevel } from "../risk/types";
@@ -172,12 +181,12 @@ export function localProjectsFilePath(env: NodeJS.ProcessEnv = process.env): str
   if (storeMode === "memory") return null;
   if (env.GOVERNANCE_PROJECTS_PATH?.trim()) return env.GOVERNANCE_PROJECTS_PATH.trim();
   if (env.GOVERNANCE_ANALYZED_TASKS_PATH?.trim()) {
-    return path.join(path.dirname(env.GOVERNANCE_ANALYZED_TASKS_PATH.trim()), "projects.json");
+    return joinPath(dirnamePath(env.GOVERNANCE_ANALYZED_TASKS_PATH.trim()), "projects.json");
   }
   if (env.GOVERNANCE_AUDIT_LEDGER_PATH?.trim()) {
-    return path.join(path.dirname(env.GOVERNANCE_AUDIT_LEDGER_PATH.trim()), "projects.json");
+    return joinPath(dirnamePath(env.GOVERNANCE_AUDIT_LEDGER_PATH.trim()), "projects.json");
   }
-  return path.join(process.cwd(), ".governance", "projects.json");
+  return joinPath(safeCwd(), ".governance", "projects.json");
 }
 
 interface LocalProjectMeta {
@@ -213,13 +222,13 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
     if (!filePath) return [...getMemoryProjects().values()].map((meta) => ({ ...meta }));
     let exists = false;
     try {
-      exists = existsSync(filePath);
+      exists = nodeExistsSync(filePath);
     } catch {
       return []; // Filesystem unavailable (e.g. Edge runtime): no local metas.
     }
     if (!exists) return [];
     try {
-      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+      const parsed: unknown = JSON.parse(nodeReadFileSync(filePath));
       const list = Array.isArray(parsed)
         ? parsed
         : parsed && typeof parsed === "object" && Array.isArray((parsed as { projects?: unknown }).projects)
@@ -254,10 +263,10 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
       return;
     }
     try {
-      mkdirSync(path.dirname(filePath), { recursive: true });
-      const tmpPath = `${filePath}.${process.pid}.tmp`;
-      writeFileSync(tmpPath, `${JSON.stringify({ version: 1, projects: metas }, null, 2)}\n`, "utf8");
-      renameSync(tmpPath, filePath);
+      nodeMkdirSync(dirnamePath(filePath));
+      const tmpPath = `${filePath}.${safePid()}.tmp`;
+      nodeWriteFileSync(tmpPath, `${JSON.stringify({ version: 1, projects: metas }, null, 2)}\n`);
+      nodeRenameSync(tmpPath, filePath);
     } catch {
       // Filesystem unavailable/read-only (e.g. Edge runtime): keep the metas in
       // the in-memory map so local mode stays functional per-process. The
