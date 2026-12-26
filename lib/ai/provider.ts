@@ -334,6 +334,10 @@ async function callOpenAiCompatible(config: AiConfig, options: AiChatOptions, si
   const fetcher = options.fetchFn ?? globalThis.fetch;
   const baseUrl = config.baseUrl ?? (config.provider === "kaya" ? KAYA_DEFAULT_BASE_URL : OPENAI_DEFAULT_BASE_URL);
   const url = completionsUrl(baseUrl);
+  // JSON-mode requests (requirement decomposition) force `response_format` so
+  // DeepSeek/Kaya return a bare JSON object, and floor `max_tokens` at 4096 so
+  // a long decomposition is never truncated mid-JSON.
+  const maxTokens = options.jsonMode ? Math.max(options.maxTokens ?? 4096, 4096) : options.maxTokens;
   const res = await fetcher(url, {
     method: "POST",
     headers: {
@@ -345,7 +349,7 @@ async function callOpenAiCompatible(config: AiConfig, options: AiChatOptions, si
       model: config.model,
       ...(options.jsonMode ? { response_format: { type: "json_object" } } : {}),
       temperature: options.temperature ?? 0.2,
-      ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+      ...(maxTokens ? { max_tokens: maxTokens } : {}),
       messages: [
         { role: "system", content: options.system },
         { role: "user", content: options.user },

@@ -91,12 +91,40 @@ describe("aiChatText — kaya transport (mocked fetch)", () => {
 
     const body = JSON.parse(String(init.body)) as {
       model: string;
+      response_format?: { type: string };
+      max_tokens?: number;
       messages: Array<{ role: string; content: string }>;
     };
     expect(body.model).toBe("deepseek/deepseek-v4-flash");
+    // JSON mode asks Kaya/DeepSeek for a bare JSON object with ample token budget.
+    expect(body.response_format).toEqual({ type: "json_object" });
+    expect(body.max_tokens).toBeGreaterThanOrEqual(4096);
     expect(Array.isArray(body.messages)).toBe(true);
     expect(body.messages.some((m) => m.role === "user" && m.content === "hello")).toBe(true);
     expect(body.messages.some((m) => m.role === "system" && m.content === "sys")).toBe(true);
+  });
+
+  it("floors max_tokens at 4096 for json-mode calls even when a lower value is requested", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    await aiChatText({
+      system: "sys",
+      user: "hello",
+      jsonMode: true,
+      maxTokens: 512,
+      env: kayaEnv(),
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as { max_tokens: number; response_format: { type: string } };
+    expect(body.max_tokens).toBe(4096);
+    expect(body.response_format).toEqual({ type: "json_object" });
   });
 
   it("strips a DeepSeek-style markdown-fenced JSON response (defensive extraction)", async () => {

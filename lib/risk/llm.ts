@@ -15,11 +15,12 @@
 //
 // Structured output: the Interactions API (Gemini) has no OpenAI-style
 // `response_format`, so the model is instructed in-prompt to return strict
-// JSON. The response is then parsed defensively — markdown fences and any
-// surrounding prose are stripped, the first JSON object/array is extracted,
-// and the result is validated with Zod. On parse/validation failure the call
-// is retried ONCE with a stricter repair instruction before failing clearly
-// with AI_REQUEST_FAILED.
+// JSON. The response is then parsed defensively — markdown fences are stripped,
+// the first JSON object/array is extracted, truncated payloads are repaired
+// (closing unterminated strings/braces) as a last resort, and the result is
+// validated with Zod. On parse/validation failure the call is retried ONCE
+// with a repair instruction that includes the exact parse error message,
+// before failing clearly with AI_REQUEST_FAILED.
 
 import { z } from "zod";
 import { AiUpstreamError, aiChatText, isMockAiEnabled } from "../ai/provider";
@@ -65,37 +66,63 @@ const SYSTEM_PROMPT = `You are the requirement decomposition engine for a risk-a
 Given a natural-language prompt, decompose it into 1–12 atomic engineering components.
 For each component: provide title, domain, affectedLayers, riskDimensions (0–100 each), description (what this component is and does, in prose), whyRisky, whatCouldGoWrong, recommendedAction, and acceptanceCriteria (concrete, testable criteria a coding agent must satisfy).
 IMPORTANT: do NOT assign risk scores, tiers, or scores — scores are computed deterministically after you return.
-Respond with ONLY a JSON object: { "components": [ ... ] }. No prose, no markdown fences.`;
+Respond with ONLY a single JSON object — the payload MUST be valid JSON — using exactly this schema:
+{
+  "components": [
+    {
+      "title": "string",
+      "domain": "string",
+      "affectedLayers": ["string"],
+      "riskDimensions": {
+        "dataSensitivity": 0,
+        "authAuthzImpact": 0,
+        "financialBillingExposure": 0,
+        "infraSchemaMutation": 0,
+        "externalApiBlastRadius": 0
+      },
+      "description": "string",
+      "whyRisky": "string",
+      "whatCouldGoWrong": "string",
+      "recommendedAction": "string",
+      "acceptanceCriteria": ["string"]
+    }
+  ]
+}
+No prose, no markdown fences, no trailing commas.`;
 
 /**
- * Extracts the first JSON object/array from raw model output. Strips markdown
- * fences, tolerates surrounding prose, and scans for the balanced bracket
- * span (string-aware, so braces inside strings do not confuse the scan).
- * Returns null when no valid JSON value can be recovered.
+ * Strips a wrapping markdown code fence (```json ... ```) when the whole
+ * payload is fenced. Returns the text unchanged when it is not fenced.
  */
-export function extractJsonValue(text: string): unknown | null {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
-  // Fast path: the whole payload is already JSON.
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    // Fall through to extraction.
-  }
-  const startObj = cleaned.indexOf("{");
-  const startArr = cleaned.indexOf("[");
+function stripMarkdownFences(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(trimmed);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+/** Returns the substring from the first `{`/`[` brace to the end, or null. */
+function firstJsonCandidate(text: string): string | null {
+  const startObj = text.indexOf("{");
+  const startArr = text.indexOf("[");
   let start = -1;
   if (startObj !== -1 && (startArr === -1 || startObj < startArr)) start = startObj;
   else if (startArr !== -1) start = startArr;
-  if (start === -1) return null;
+  return start === -1 ? null : text.slice(start);
+}
+
+/**
+ * Best-effort repair of a truncated JSON payload (e.g. a DeepSeek response cut
+ * off by max_tokens): closes an unterminated string, drops a trailing comma,
+ * and closes any unclosed braces/brackets. Returns the repaired JSON text when
+ * it parses, or null when no repair yields valid JSON.
+ */
+export function repairJson(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
   const stack: string[] = [];
   let inString = false;
   let escaped = false;
-  for (let i = start; i < cleaned.length; i++) {
-    const ch = cleaned[i];
+  for (const ch of trimmed) {
     if (inString) {
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
@@ -106,30 +133,112 @@ export function extractJsonValue(text: string): unknown | null {
       inString = true;
       continue;
     }
-    if (ch === "{" || ch === "[") {
-      stack.push(ch);
-    } else if (ch === "}" || ch === "]") {
-      const open = stack.pop();
-      if ((ch === "}" && open !== "{") || (ch === "]" && open !== "[")) return null;
-      if (stack.length === 0) {
-        try {
-          return JSON.parse(cleaned.slice(start, i + 1));
-        } catch {
-          return null;
+    if (ch === "{" || ch === "[") stack.push(ch);
+    else if (ch === "}" || ch === "]") stack.pop();
+  }
+  // Close an unterminated string first, otherwise drop trailing whitespace/commas.
+  let repaired = inString ? `${trimmed}"` : trimmed.replace(/[\s,]+$/, "");
+  // Close any unclosed braces/brackets in reverse order.
+  for (let i = stack.length - 1; i >= 0; i--) {
+    repaired += stack[i] === "{" ? "}" : "]";
+  }
+  try {
+    JSON.parse(repaired);
+    return repaired;
+  } catch {
+    return null;
+  }
+}
+
+export interface JsonExtractResult {
+  value: unknown | null;
+  /** The exact JSON.parse error message when extraction failed. */
+  error: string;
+}
+
+/**
+ * Extracts the first JSON object/array from raw model output. Strips markdown
+ * fences, tolerates surrounding prose, and scans for the balanced bracket
+ * span (string-aware, so braces inside strings do not confuse the scan). When
+ * the payload is truncated (no balanced span), a best-effort repair is
+ * attempted before giving up. Returns null when no valid JSON value can be
+ * recovered; the exact parse error is reported via `extractJsonWithError`.
+ */
+export function extractJsonValue(text: string): unknown | null {
+  return extractJsonWithError(text).value;
+}
+
+export function extractJsonWithError(text: string): JsonExtractResult {
+  const cleaned = stripMarkdownFences(text);
+  let lastError = "";
+  // Fast path: the whole payload is already JSON.
+  try {
+    return { value: JSON.parse(cleaned), error: "" };
+  } catch (error) {
+    lastError = error instanceof Error ? error.message : String(error);
+  }
+  const candidate = firstJsonCandidate(cleaned);
+  if (candidate) {
+    // Scan for the balanced bracket span (string-aware).
+    const stack: string[] = [];
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < candidate.length; i++) {
+      const ch = candidate[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === "{" || ch === "[") {
+        stack.push(ch);
+      } else if (ch === "}" || ch === "]") {
+        const open = stack.pop();
+        if ((ch === "}" && open !== "{") || (ch === "]" && open !== "[")) {
+          return { value: null, error: lastError };
+        }
+        if (stack.length === 0) {
+          try {
+            return { value: JSON.parse(candidate.slice(0, i + 1)), error: "" };
+          } catch (error) {
+            lastError = error instanceof Error ? error.message : String(error);
+          }
         }
       }
     }
+    // No balanced span: the payload may be truncated — attempt a basic repair.
+    const repaired = repairJson(candidate);
+    if (repaired) {
+      try {
+        return { value: JSON.parse(repaired), error: "" };
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
+    }
   }
-  return null;
+  return { value: null, error: lastError };
 }
 
-const REPAIR_INSTRUCTION =
-  "\n\nYour previous response was not valid JSON. Reply with ONLY a single JSON object matching the required schema — no prose, no markdown fences, no trailing commas.";
+/** Builds the one-shot repair instruction, including the exact parse error. */
+function repairInstruction(parseError: string): string {
+  const detail = parseError ? ` (parse error: ${parseError})` : "";
+  return (
+    `\n\nYour previous response was not valid JSON${detail}.` +
+    " Reply with ONLY a single JSON object matching the required schema — " +
+    "no prose, no markdown fences, no trailing commas."
+  );
+}
 
 async function decomposeViaLLM(
   prompt: string,
   options: { env?: Record<string, string | undefined>; fetchFn?: typeof fetch } = {},
 ): Promise<DecomposedComponent[]> {
+  let parseError = "";
   const attempt = async (user: string): Promise<DecomposedComponent[] | null> => {
     const content = await aiChatText({
       system: SYSTEM_PROMPT,
@@ -139,17 +248,24 @@ async function decomposeViaLLM(
       env: options.env,
       fetchFn: options.fetchFn,
     });
-    const value = extractJsonValue(content);
-    if (value === null) return null;
+    const { value, error } = extractJsonWithError(content);
+    if (value === null) {
+      parseError = error;
+      return null;
+    }
     const parsed = LLM_RESPONSE_SCHEMA.safeParse(value);
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      parseError = issue ? `schema validation failed: ${issue.message}` : "schema validation failed";
+      return null;
+    }
     return parsed.data.components.map((c) => ({ ...c, id: stableId(prompt, c.title) }));
   };
 
   const first = await attempt(prompt);
   if (first) return first;
-  // One repair retry with a stricter instruction before failing clearly.
-  const second = await attempt(`${prompt}${REPAIR_INSTRUCTION}`);
+  // One repair retry — with the exact parse error — before failing clearly.
+  const second = await attempt(`${prompt}${repairInstruction(parseError)}`);
   if (second) return second;
   throw new AiUpstreamError(
     "AI provider returned invalid decomposition JSON after one repair retry",
