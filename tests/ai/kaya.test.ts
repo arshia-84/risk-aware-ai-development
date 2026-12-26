@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AiNotConfiguredError,
   AiUpstreamError,
+  DEFAULT_TIMEOUT_MS,
+  KAYA_TIMEOUT_MS,
   aiChatText,
   getAiConfig,
   getAiStatus,
@@ -173,6 +175,33 @@ describe("aiChatText — kaya transport (mocked fetch)", () => {
     expect((serverErr as AiUpstreamError).code).toBe("AI_REQUEST_FAILED");
   });
 
+  it("uses a 90000ms AbortSignal.timeout for Kaya when no timeoutMs is given", async () => {
+    expect(KAYA_TIMEOUT_MS).toBe(90_000);
+    expect(DEFAULT_TIMEOUT_MS).toBe(90_000);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const fetchMock = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      await expect(
+        aiChatText({
+          system: "s",
+          user: "u",
+          env: kayaEnv(),
+          fetchFn: fetchMock as unknown as typeof fetch,
+        }),
+      ).resolves.toBe("ok");
+      expect(timeoutSpy).toHaveBeenCalledWith(90_000);
+      expect(timeoutSpy).toHaveBeenCalledWith(KAYA_TIMEOUT_MS);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it("maps an aborted/timeout request to AI_TIMEOUT", async () => {
     const fetchMock = vi.fn((_url: string, init: RequestInit) => {
       return new Promise<Response>((_resolve, reject) => {
@@ -188,6 +217,24 @@ describe("aiChatText — kaya transport (mocked fetch)", () => {
     }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(AiUpstreamError);
     expect((error as AiUpstreamError).code).toBe("AI_TIMEOUT");
+    expect((error as AiUpstreamError).status).toBe(502);
+    expect((error as Error).message).toMatch(/Kaya AI request timed out after 10ms \(AI_TIMEOUT\)/i);
+  });
+
+  it("maps a DOMException AbortError from fetch to a clear AI_TIMEOUT error (90s default)", async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new DOMException("The operation was aborted", "AbortError");
+    });
+    const error = await aiChatText({
+      system: "s",
+      user: "u",
+      env: kayaEnv(),
+      fetchFn: fetchMock as unknown as typeof fetch,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AiUpstreamError);
+    expect((error as AiUpstreamError).code).toBe("AI_TIMEOUT");
+    expect((error as AiUpstreamError).status).toBe(502);
+    expect((error as Error).message).toMatch(/Kaya AI request timed out after 90000ms \(AI_TIMEOUT\)/i);
   });
 
   it("fails with 503 AI_NOT_CONFIGURED when AI_PROVIDER=kaya but OPENAI_API_KEY is missing (no silent fallback)", async () => {

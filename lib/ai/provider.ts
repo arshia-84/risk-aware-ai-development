@@ -29,8 +29,9 @@
 //     same code runs on Node.js and on Cloudflare Workers (`nodejs_compat`).
 //   * Provider HTTP failures surface clear error codes instead of generic
 //     500s: 401/403 → `AI_AUTH_ERROR`, 429 → `AI_RATE_LIMITED`,
-//     timeout → `AI_TIMEOUT`, 5xx → `AI_REQUEST_FAILED` (all HTTP 502 from
-//     this process).
+//     timeout (AbortError/TimeoutError after the 90s default
+//     `AbortSignal.timeout`) → `AI_TIMEOUT`, 5xx → `AI_REQUEST_FAILED`
+//     (all HTTP 502 from this process).
 
 export type AiProviderId = "kaya" | "openai" | "gemini" | "anthropic";
 
@@ -190,8 +191,15 @@ export interface AiChatOptions {
   fetchFn?: typeof fetch;
 }
 
-/** Default request timeout (ms). Providers that time out are mapped to AI_TIMEOUT. */
-const DEFAULT_TIMEOUT_MS = 25_000;
+/**
+ * Default request timeout (ms) handed to `AbortSignal.timeout(...)`.
+ *
+ * Kaya AI (the default provider) fronts slower DeepSeek generation behind a
+ * gateway, which routinely exceeds the previous 25s budget, so the Kaya AI
+ * request timeout is 90s. Providers that time out are mapped to AI_TIMEOUT.
+ */
+export const KAYA_TIMEOUT_MS = 90_000;
+export const DEFAULT_TIMEOUT_MS = KAYA_TIMEOUT_MS;
 
 function stripJsonFences(text: string): string {
   const trimmed = text.trim();
@@ -239,10 +247,17 @@ function throwForProviderStatus(provider: AiProviderId, status: number): never {
 }
 
 /** True for abort/timeout errors surfaced when the request signal fires. */
-function isAbortError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (error.name === "AbortError" || error.name === "TimeoutError") return true;
-  return /abort|timeout/i.test(error.message);
+function isAbortError(error: unknown, depth = 0): boolean {
+  if (typeof error === "string") return /abort|timeout/i.test(error);
+  if (!error || typeof error !== "object" || depth > 3) return false;
+  const candidate = error as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
+  if (candidate.name === "AbortError" || candidate.name === "TimeoutError") return true;
+  // Legacy DOMException abort code (20) and Node's `ABORT_ERR`.
+  if (candidate.code === 20 || candidate.code === "ABORT_ERR") return true;
+  const message = typeof candidate.message === "string" ? candidate.message : "";
+  if (/abort|timed?\s*out|timeout/i.test(message)) return true;
+  // Some fetch implementations wrap the abort reason (e.g. in `cause`).
+  return candidate.cause !== undefined && candidate.cause !== error && isAbortError(candidate.cause, depth + 1);
 }
 
 // ── Gemini (Interactions API) ───────────────────────────────────────────────
@@ -423,7 +438,8 @@ export async function aiChatText(options: AiChatOptions): Promise<string> {
   const config = getAiConfig(env);
   if (!config.configured || !config.apiKey) throw new AiNotConfiguredError(notConfiguredMessage(config.provider));
 
-  const signal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
     const raw =
       config.provider === "gemini"
@@ -434,9 +450,10 @@ export async function aiChatText(options: AiChatOptions): Promise<string> {
     return options.jsonMode ? stripJsonFences(raw) : raw;
   } catch (error) {
     if (error instanceof AiNotConfiguredError || error instanceof AiUpstreamError) throw error;
-    if (isAbortError(error)) {
+    if (isAbortError(error) || signal.aborted) {
       throw new AiUpstreamError(
-        `${PROVIDER_LABEL[config.provider]} request timed out after ${options.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms`,
+        `${PROVIDER_LABEL[config.provider]} request timed out after ${timeoutMs}ms (AI_TIMEOUT). ` +
+          "The provider did not respond within the timeout; retry the request.",
         "AI_TIMEOUT",
       );
     }
