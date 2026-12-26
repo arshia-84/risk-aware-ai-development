@@ -65,7 +65,103 @@ const SYSTEM_PROMPT = `You are the requirement decomposition engine for a risk-a
 Given a natural-language prompt, decompose it into 1–12 atomic engineering components.
 For each component: provide title, domain, affectedLayers, riskDimensions (0–100 each), description (what this component is and does, in prose), whyRisky, whatCouldGoWrong, recommendedAction, and acceptanceCriteria (concrete, testable criteria a coding agent must satisfy).
 IMPORTANT: do NOT assign risk scores, tiers, or scores — scores are computed deterministically after you return.
-Respond with ONLY a JSON object: { "components": [ ... ] }. No prose, no markdown fences.`;
+Respond with ONLY a JSON object matching this schema:
+{
+  "components": [
+    {
+      "title": string,
+      "domain": string,
+      "affectedLayers": string[],
+      "riskDimensions": {
+        "dataSensitivity": number,
+        "authAuthzImpact": number,
+        "financialBillingExposure": number,
+        "infraSchemaMutation": number,
+        "externalApiBlastRadius": number
+      },
+      "description": string,
+      "whyRisky": string,
+      "whatCouldGoWrong": string,
+      "recommendedAction": string,
+      "acceptanceCriteria": string[]
+    }
+  ]
+}
+No prose, no markdown fences.`;
+
+/**
+ * Strips markdown code fences (```json ... ```) from model output before
+ * parsing. Handles a fully-closed fence and, defensively, a leading fence that
+ * was never closed (truncated response).
+ */
+export function stripJsonFences(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(trimmed);
+  if (fenced) return fenced[1].trim();
+  return trimmed.replace(/^```(?:json)?\s*/i, "").trim();
+}
+
+/**
+ * Best-effort repair of a truncated JSON payload: closes an unterminated
+ * string, then closes any still-open brackets, and drops a trailing comma.
+ * Returns the repaired text when it parses, otherwise null.
+ */
+export function repairJsonText(text: string): string | null {
+  const cleaned = stripJsonFences(text);
+  const candidates = [cleaned];
+  const closed = closeOpenJson(cleaned);
+  if (closed !== null) candidates.push(closed);
+  for (const candidate of candidates) {
+    try {
+      JSON.parse(candidate);
+      return candidate;
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return null;
+}
+
+/**
+ * Scans `text` string-aware and closes any structures left open by a
+ * truncated response. Returns null when the payload is structurally
+ * inconsistent (e.g. mismatched brackets).
+ */
+function closeOpenJson(text: string): string | null {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (const ch of text) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch);
+    } else if (ch === "}" || ch === "]") {
+      const open = stack.pop();
+      if ((ch === "}" && open !== "{") || (ch === "]" && open !== "[")) return null;
+    }
+  }
+  let out = text;
+  if (inString) {
+    // Unterminated string: drop a dangling escape and close the quote.
+    if (escaped) out = out.slice(0, -1);
+    out += '"';
+  }
+  // Drop trailing comma/whitespace so the closing bracket is well-formed.
+  out = out.replace(/[\s,]*$/, "");
+  for (let i = stack.length - 1; i >= 0; i--) {
+    out += stack[i] === "{" ? "}" : "]";
+  }
+  return out;
+}
 
 /**
  * Extracts the first JSON object/array from raw model output. Strips markdown
@@ -74,11 +170,7 @@ Respond with ONLY a JSON object: { "components": [ ... ] }. No prose, no markdow
  * Returns null when no valid JSON value can be recovered.
  */
 export function extractJsonValue(text: string): unknown | null {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
+  const cleaned = stripJsonFences(text);
   // Fast path: the whole payload is already JSON.
   try {
     return JSON.parse(cleaned);
@@ -123,14 +215,53 @@ export function extractJsonValue(text: string): unknown | null {
   return null;
 }
 
-const REPAIR_INSTRUCTION =
-  "\n\nYour previous response was not valid JSON. Reply with ONLY a single JSON object matching the required schema — no prose, no markdown fences, no trailing commas.";
+/** Returns the exact JSON.parse error message, or null when the text parses. */
+function jsonParseErrorMessage(text: string): string | null {
+  try {
+    JSON.parse(text);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/**
+ * Parses raw model output into a value, attempting basic repair of truncated
+ * JSON. Returns the value on success, or the exact parse error message (so the
+ * repair retry can quote it back to the model) on failure.
+ */
+function parseDecompositionContent(content: string): { value: unknown; error: string | null } {
+  const cleaned = stripJsonFences(content);
+  const direct = extractJsonValue(cleaned);
+  if (direct !== null) return { value: direct, error: null };
+
+  const parseError = jsonParseErrorMessage(cleaned) ?? "the response was not valid JSON";
+  const repaired = repairJsonText(cleaned);
+  if (repaired !== null) {
+    try {
+      return { value: JSON.parse(repaired), error: null };
+    } catch {
+      return { value: null, error: `${parseError}; automatic repair could not fix the truncated JSON` };
+    }
+  }
+  return { value: null, error: parseError };
+}
+
+/** Builds the repair-retry instruction, quoting the exact parse error. */
+function buildRepairInstruction(error: string | null): string {
+  const detail = error
+    ? ` Your previous response failed with this error: ${error}.`
+    : "";
+  return `\n\nYour previous response was not valid JSON.${detail} Reply with ONLY a single JSON object matching the required schema — no prose, no markdown fences, no trailing commas.`;
+}
 
 async function decomposeViaLLM(
   prompt: string,
   options: { env?: Record<string, string | undefined>; fetchFn?: typeof fetch } = {},
 ): Promise<DecomposedComponent[]> {
-  const attempt = async (user: string): Promise<DecomposedComponent[] | null> => {
+  const attempt = async (
+    user: string,
+  ): Promise<{ components: DecomposedComponent[] | null; error: string | null }> => {
     const content = await aiChatText({
       system: SYSTEM_PROMPT,
       user,
@@ -139,18 +270,28 @@ async function decomposeViaLLM(
       env: options.env,
       fetchFn: options.fetchFn,
     });
-    const value = extractJsonValue(content);
-    if (value === null) return null;
-    const parsed = LLM_RESPONSE_SCHEMA.safeParse(value);
-    if (!parsed.success) return null;
-    return parsed.data.components.map((c) => ({ ...c, id: stableId(prompt, c.title) }));
+    const { value, error } = parseDecompositionContent(content);
+    if (value !== null) {
+      const parsed = LLM_RESPONSE_SCHEMA.safeParse(value);
+      if (parsed.success) {
+        return {
+          components: parsed.data.components.map((c) => ({ ...c, id: stableId(prompt, c.title) })),
+          error: null,
+        };
+      }
+      const issues = parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+        .join("; ");
+      return { components: null, error: `The response JSON did not match the required schema: ${issues}` };
+    }
+    return { components: null, error: error ?? "The response was not valid JSON" };
   };
 
   const first = await attempt(prompt);
-  if (first) return first;
-  // One repair retry with a stricter instruction before failing clearly.
-  const second = await attempt(`${prompt}${REPAIR_INSTRUCTION}`);
-  if (second) return second;
+  if (first.components) return first.components;
+  // One repair retry that quotes the exact parse error before failing clearly.
+  const second = await attempt(`${prompt}${buildRepairInstruction(first.error)}`);
+  if (second.components) return second.components;
   throw new AiUpstreamError(
     "AI provider returned invalid decomposition JSON after one repair retry",
     "AI_REQUEST_FAILED",
