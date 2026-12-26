@@ -37,7 +37,7 @@ const PROMPT =
 
 let auditDir: string;
 const savedEnv: Record<string, string | undefined> = {};
-const ENV_KEYS = ["GOVERNANCE_AUDIT_STORE", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AI_PROVIDER"] as const;
+const ENV_KEYS = ["GOVERNANCE_AUDIT_STORE", "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AI_PROVIDER"] as const;
 
 function jsonRequest(url: string, body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest(url, {

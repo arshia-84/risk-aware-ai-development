@@ -178,6 +178,7 @@ describe("GET /api/tasks/[id]/handoff — AI configuration (finalization)", () =
 
   it("returns 503 AI_NOT_CONFIGURED when no AI key is set and the test mock is off", async () => {
     vi.stubEnv("ALLOW_MOCK_AI", "false");
+    vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("AI_PROVIDER", "openai");

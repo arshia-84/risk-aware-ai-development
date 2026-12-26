@@ -2,8 +2,8 @@
 // components with 5 risk dimensions.
 //
 // Finalization contract (see lib/ai/provider.ts):
-//   * Production/dev: a REAL LLM call is required (OpenAI by default,
-//     Anthropic via AI_PROVIDER). Without a configured key this throws
+//   * Production/dev: a REAL LLM call is required (Google Gemini by default,
+//     OpenAI/Anthropic via AI_PROVIDER). Without a configured key this throws
 //     AiNotConfiguredError (503 AI_NOT_CONFIGURED) — there is no silent
 //     heuristic fallback any more.
 //   * Tests only: when ALLOW_MOCK_AI=true AND NODE_ENV=test, a deterministic
@@ -12,9 +12,17 @@
 // The LLM only *decomposes* and fills dimensions/description/acceptance
 // criteria — the weighted score and all policy overrides are computed
 // deterministically downstream (policyEngine), never handed to the model.
+//
+// Structured output: the Interactions API (Gemini) has no OpenAI-style
+// `response_format`, so the model is instructed in-prompt to return strict
+// JSON. The response is then parsed defensively — markdown fences and any
+// surrounding prose are stripped, the first JSON object/array is extracted,
+// and the result is validated with Zod. On parse/validation failure the call
+// is retried ONCE with a stricter repair instruction before failing clearly
+// with AI_REQUEST_FAILED.
 
 import { z } from "zod";
-import { aiChatText, isMockAiEnabled } from "../ai/provider";
+import { AiUpstreamError, aiChatText, isMockAiEnabled } from "../ai/provider";
 import type { DecomposedComponent, RiskDimensions } from "./types";
 
 // ── Stable ids ──────────────────────────────────────────────────────────────
@@ -59,20 +67,94 @@ For each component: provide title, domain, affectedLayers, riskDimensions (0–1
 IMPORTANT: do NOT assign risk scores, tiers, or scores — scores are computed deterministically after you return.
 Respond with ONLY a JSON object: { "components": [ ... ] }. No prose, no markdown fences.`;
 
+/**
+ * Extracts the first JSON object/array from raw model output. Strips markdown
+ * fences, tolerates surrounding prose, and scans for the balanced bracket
+ * span (string-aware, so braces inside strings do not confuse the scan).
+ * Returns null when no valid JSON value can be recovered.
+ */
+export function extractJsonValue(text: string): unknown | null {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+  // Fast path: the whole payload is already JSON.
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Fall through to extraction.
+  }
+  const startObj = cleaned.indexOf("{");
+  const startArr = cleaned.indexOf("[");
+  let start = -1;
+  if (startObj !== -1 && (startArr === -1 || startObj < startArr)) start = startObj;
+  else if (startArr !== -1) start = startArr;
+  if (start === -1) return null;
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch);
+    } else if (ch === "}" || ch === "]") {
+      const open = stack.pop();
+      if ((ch === "}" && open !== "{") || (ch === "]" && open !== "[")) return null;
+      if (stack.length === 0) {
+        try {
+          return JSON.parse(cleaned.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+const REPAIR_INSTRUCTION =
+  "\n\nYour previous response was not valid JSON. Reply with ONLY a single JSON object matching the required schema — no prose, no markdown fences, no trailing commas.";
+
 async function decomposeViaLLM(
   prompt: string,
   options: { env?: Record<string, string | undefined>; fetchFn?: typeof fetch } = {},
 ): Promise<DecomposedComponent[]> {
-  const content = await aiChatText({
-    system: SYSTEM_PROMPT,
-    user: prompt,
-    jsonMode: true,
-    maxTokens: 4096,
-    env: options.env,
-    fetchFn: options.fetchFn,
-  });
-  const parsed = LLM_RESPONSE_SCHEMA.parse(JSON.parse(content));
-  return parsed.components.map((c) => ({ ...c, id: stableId(prompt, c.title) }));
+  const attempt = async (user: string): Promise<DecomposedComponent[] | null> => {
+    const content = await aiChatText({
+      system: SYSTEM_PROMPT,
+      user,
+      jsonMode: true,
+      maxTokens: 4096,
+      env: options.env,
+      fetchFn: options.fetchFn,
+    });
+    const value = extractJsonValue(content);
+    if (value === null) return null;
+    const parsed = LLM_RESPONSE_SCHEMA.safeParse(value);
+    if (!parsed.success) return null;
+    return parsed.data.components.map((c) => ({ ...c, id: stableId(prompt, c.title) }));
+  };
+
+  const first = await attempt(prompt);
+  if (first) return first;
+  // One repair retry with a stricter instruction before failing clearly.
+  const second = await attempt(`${prompt}${REPAIR_INSTRUCTION}`);
+  if (second) return second;
+  throw new AiUpstreamError(
+    "AI provider returned invalid decomposition JSON after one repair retry",
+    "AI_REQUEST_FAILED",
+  );
 }
 
 // ── Deterministic TEST-ONLY mock decomposition ──────────────────────────────

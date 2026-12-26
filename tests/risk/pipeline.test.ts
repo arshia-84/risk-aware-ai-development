@@ -67,12 +67,13 @@ describe("runAnalysis — deterministic mock pipeline (tests only)", () => {
   });
 });
 
-describe("runAnalysis — LLM path with mocked provider fetch", () => {
+describe("runAnalysis — LLM path with mocked provider fetch (Gemini)", () => {
   beforeEach(() => {
     vi.stubEnv("ALLOW_MOCK_AI", "false");
     vi.stubEnv("NODE_ENV", "test");
-    vi.stubEnv("AI_PROVIDER", "openai");
-    vi.stubEnv("OPENAI_API_KEY", "sk-test-key");
+    vi.stubEnv("AI_PROVIDER", "gemini");
+    vi.stubEnv("GEMINI_API_KEY", "gemini-test-key");
+    delete process.env.OPENAI_API_KEY;
     delete process.env.ANTHROPIC_API_KEY;
   });
 
@@ -121,10 +122,10 @@ describe("runAnalysis — LLM path with mocked provider fetch", () => {
       ],
     };
     const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({ choices: [{ message: { content: JSON.stringify(llmPayload) } }] }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
+      new Response(JSON.stringify({ output_text: JSON.stringify(llmPayload) }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
     );
     vi.stubGlobal("fetch", fetchMock);
 

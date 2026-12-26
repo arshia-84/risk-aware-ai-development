@@ -22,11 +22,11 @@ registries/rate limits) as the record of truth.
                                │ Prisma            │ HTTPS (LLM API)
                                ▼                   ▼
                         ┌─────────────┐   ┌──────────────────────────────┐
-                        │ PostgreSQL  │   │ OpenAI / Anthropic           │
-                        │  (projects, │   │  decomposition + handoff     │
-                        │   tasks,    │   │  prompt generation           │
-                        │   ledger)   │   └──────────────────────────────┘
-                        └─────────────┘
+                        │ PostgreSQL  │   │ Google Gemini (default) /    │
+                        │  (projects, │   │  OpenAI / Anthropic          │
+                        │   tasks,    │   │  decomposition + handoff     │
+                        │   ledger)   │   │  prompt generation           │
+                        └─────────────┘   └──────────────────────────────┘
 ```
 
 ## Option A — Vercel (web) + managed Postgres [recommended]
@@ -68,7 +68,7 @@ migrations, and the dev seed accounts (whose passwords must not be used in produ
 ## Option B — Single host / Docker Compose (`full` profile)
 
 ```bash
-cp .env.example .env        # fill DATABASE_URL, domain, and OPENAI_API_KEY
+cp .env.example .env        # fill DATABASE_URL, domain, and GEMINI_API_KEY
 docker compose --profile full up --build -d
 docker compose exec app npx prisma migrate deploy   # or run from the host once
 ```
@@ -127,7 +127,8 @@ The deployment configuration lives in three repo files:
   `assets.directory = ".open-next/assets"` (binding `ASSETS`),
   `compatibility_date = "2025-06-01"`,
   `compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]`
-  (the app only fetches public HTTPS endpoints — Neon, OpenAI/Anthropic),
+  (the app only fetches public HTTPS endpoints — Neon, Google Gemini /
+  OpenAI / Anthropic),
   a `WORKER_SELF_REFERENCE` service binding, and observability enabled.
   (The old Pages-era `wrangler.toml` / `pages_build_output_dir` is gone.)
 * `package.json` scripts — `build:worker` and `deploy:worker` (below).
@@ -225,8 +226,11 @@ users self-register at `/signup` (role `developer`).
 | `NEXTAUTH_URL` | ✅ | Same value as `NEXT_PUBLIC_APP_URL`; Auth.js callback/redirect origin. |
 | `NEXTAUTH_SECRET` (or `AUTH_SECRET`) | ✅ | Auth.js session signing secret (Phase 6). |
 | `AUTH_TRUST_HOST` | ✅ (Cloudflare) | `true` so Auth.js trusts the forwarded Host header behind Cloudflare's proxy; otherwise auth routes fail with 500 `UntrustedHost`. |
-| `AI_PROVIDER` | Optional | `openai` (default) or `anthropic`. |
-| `OPENAI_API_KEY` | ✅ (openai) | Analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
+| `AI_PROVIDER` | Optional | `gemini` (default), `openai`, or `anthropic`. Unset → auto-select: `gemini` if `GEMINI_API_KEY` is set, otherwise `openai` if `OPENAI_API_KEY` is set, otherwise `anthropic`. |
+| `GEMINI_API_KEY` | ✅ (gemini) | Google Gemini key for analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
+| `GEMINI_MODEL` | Optional | Default `gemini-4-hydrogen`. |
+| `GEMINI_BASE_URL` | Optional | Default `https://generativelanguage.googleapis.com/v1beta/interactions` (Interactions API). |
+| `OPENAI_API_KEY` | Only if `AI_PROVIDER=openai` | Analyze + handoff generation. Missing/placeholder → `503 AI_NOT_CONFIGURED`, health `degraded`. |
 | `OPENAI_MODEL` | Optional | Default `gpt-4o-mini`. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Only if `AI_PROVIDER=anthropic` | Default model `claude-sonnet-4-5`. |
 | `ALLOW_MOCK_AI` | Must be unset | Test-only deterministic mock; honoured only with `NODE_ENV=test`. |
