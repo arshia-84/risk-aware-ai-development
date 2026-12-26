@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decomposePrompt, extractJsonValue } from "@lib/risk/llm";
+import { decomposePrompt, extractJsonValue, repairJsonText, stripJsonFences } from "@lib/risk/llm";
 import { AiNotConfiguredError, AiUpstreamError } from "@lib/ai/provider";
 
 const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
@@ -216,6 +216,138 @@ describe("decomposePrompt — finalization contract", () => {
     expect(source).toBe("llm");
     expect(components[0].title).toBe("Auth Sessions");
     expect(components[0].acceptanceCriteria).toEqual(["Sessions expire after inactivity."]);
+  });
+});
+
+describe("decomposePrompt — Kaya AI (DeepSeek) JSON robustness (mocked fetch)", () => {
+  const kayaEnv = {
+    NODE_ENV: "production",
+    AI_PROVIDER: "kaya",
+    OPENAI_API_KEY: "sk-llm-test-key",
+  };
+  const KAYA_URL = "https://kayaai.ir/api/chat/completions";
+
+  function kayaFetch(content: string) {
+    return vi.fn(
+      async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("parses normal (unfenced) JSON and requests json_object mode with max_tokens >= 4096", async () => {
+    const fetchMock = kayaFetch(JSON.stringify(componentPayload));
+
+    const { components, source } = await decomposePrompt("Add Stripe payment processing", {
+      env: kayaEnv,
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(source).toBe("llm");
+    expect(components).toHaveLength(1);
+    expect(components[0].title).toBe("Payments & Billing Integration");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(KAYA_URL);
+    const body = JSON.parse(String(init.body)) as {
+      response_format?: { type: string };
+      max_tokens?: number;
+    };
+    expect(body.response_format).toEqual({ type: "json_object" });
+    expect(body.max_tokens).toBeGreaterThanOrEqual(4096);
+  });
+
+  it("strips markdown fences (```json ... ```) before parsing", async () => {
+    const fenced = "```json\n" + JSON.stringify(componentPayload) + "\n```";
+    const fetchMock = kayaFetch(fenced);
+
+    const { components, source } = await decomposePrompt("Add Stripe payment processing", {
+      env: kayaEnv,
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(source).toBe("llm");
+    expect(components[0].title).toBe("Payments & Billing Integration");
+    expect(components[0].acceptanceCriteria).toEqual([
+      "A charge is created exactly once per idempotency key.",
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("repairs truncated JSON (unclosed brackets) from DeepSeek", async () => {
+    const full = JSON.stringify(componentPayload);
+    // Drop the final "]}" so the response is truncated mid-structure.
+    const truncated = full.slice(0, -2);
+    const fetchMock = kayaFetch(truncated);
+
+    const { components, source } = await decomposePrompt("Add Stripe payment processing", {
+      env: kayaEnv,
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(source).toBe("llm");
+    expect(components[0].title).toBe("Payments & Billing Integration");
+    expect(components[0].riskDimensions.financialBillingExposure).toBe(88);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("includes the exact parse error in the repair retry", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"components": [{"title":' } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(componentPayload) } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+
+    const { components, source } = await decomposePrompt("Add Stripe payment processing", {
+      env: kayaEnv,
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(source).toBe("llm");
+    expect(components[0].title).toBe("Payments & Billing Integration");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, secondInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    const secondBody = JSON.parse(String(secondInit.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const repairUser = secondBody.messages.find((m) => m.role === "user")?.content ?? "";
+    expect(repairUser).toMatch(/not valid JSON/i);
+    // The exact parse error is quoted back so the model can correct it.
+    expect(repairUser).toMatch(/failed with this error/i);
+  });
+});
+
+describe("stripJsonFences / repairJsonText", () => {
+  it("strips fully-closed and unclosed markdown fences", () => {
+    expect(stripJsonFences("```json\n{\"a\":1}\n```")).toBe('{"a":1}');
+    expect(stripJsonFences("```\n{\"a\":1}\n```")).toBe('{"a":1}');
+    expect(stripJsonFences("```json\n{\"a\":1}")).toBe('{"a":1}');
+  });
+
+  it("repairs truncated JSON by closing unclosed strings and brackets", () => {
+    expect(repairJsonText('{"a": "unterminated')).toBe('{"a": "unterminated"}');
+    expect(repairJsonText('{"a":1,')).toBe('{"a":1}');
+    expect(repairJsonText('{"components": [{"a":1}')).toBe('{"components": [{"a":1}]}');
+    expect(repairJsonText("not json at all")).toBeNull();
   });
 });
 
