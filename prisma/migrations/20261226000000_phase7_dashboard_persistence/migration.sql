@@ -29,8 +29,8 @@ DROP COLUMN "status";
 ALTER TABLE "Project" ADD COLUMN "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
 
 -- AlterTable
-ALTER TABLE "ApprovalAuditLog" RENAME COLUMN "actorId" TO "actorUserId",
-ADD COLUMN "projectId" TEXT;
+ALTER TABLE "ApprovalAuditLog" RENAME COLUMN "actorId" TO "actorUserId";
+ALTER TABLE "ApprovalAuditLog" ADD COLUMN "projectId" TEXT;
 
 -- Backfill projectId from the risk snapshot for pre-Phase-7 rows.
 UPDATE "ApprovalAuditLog"
