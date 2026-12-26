@@ -53,6 +53,8 @@ describe("getAiConfig", () => {
     expect(getAiConfig(baseEnv({ GEMINI_API_KEY: "" })).configured).toBe(false);
     expect(getAiConfig(baseEnv({ GEMINI_API_KEY: "your-gemini-api-key-placeholder" })).configured).toBe(false);
     expect(getAiConfig(baseEnv({ OPENAI_API_KEY: "sk-placeholder-replace-me" })).configured).toBe(false);
+    expect(getAiConfig(baseEnv({ OPENAI_API_KEY: "sk-llm-..." })).configured).toBe(false);
+    expect(getAiConfig(baseEnv({ OPENAI_API_KEY: "sk-llm-replace-me" })).configured).toBe(false);
   });
 
   it("selects Anthropic via AI_PROVIDER=anthropic", () => {
@@ -80,11 +82,14 @@ describe("resolveAiProvider", () => {
     expect(resolveAiProvider(baseEnv({ AI_PROVIDER: "gemini", OPENAI_API_KEY: "sk" }))).toBe("gemini");
   });
 
-  it("auto-selects gemini > openai > anthropic by available key", () => {
-    expect(resolveAiProvider(baseEnv({ GEMINI_API_KEY: "g", OPENAI_API_KEY: "sk" }))).toBe("gemini");
+  it("auto-selects openai (kaya/openai path) > gemini > anthropic by available key", () => {
+    // OpenAI-compatible path (covers kaya) takes precedence over Gemini.
+    expect(resolveAiProvider(baseEnv({ GEMINI_API_KEY: "g", OPENAI_API_KEY: "sk" }))).toBe("openai");
     expect(resolveAiProvider(baseEnv({ OPENAI_API_KEY: "sk", ANTHROPIC_API_KEY: "sk-ant" }))).toBe("openai");
+    expect(resolveAiProvider(baseEnv({ GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "sk-ant" }))).toBe("gemini");
     expect(resolveAiProvider(baseEnv({ ANTHROPIC_API_KEY: "sk-ant" }))).toBe("anthropic");
-    expect(resolveAiProvider(baseEnv({}))).toBe("gemini");
+    // With no usable key the default is now kaya (the default provider).
+    expect(resolveAiProvider(baseEnv({}))).toBe("kaya");
   });
 });
 

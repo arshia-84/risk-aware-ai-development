@@ -2,8 +2,8 @@
 // components with 5 risk dimensions.
 //
 // Finalization contract (see lib/ai/provider.ts):
-//   * Production/dev: a REAL LLM call is required (Google Gemini by default,
-//     OpenAI/Anthropic via AI_PROVIDER). Without a configured key this throws
+//   * Production/dev: a REAL LLM call is required (Kaya AI by default, with
+//     OpenAI/Gemini/Anthropic via AI_PROVIDER). Without a configured key this throws
 //     AiNotConfiguredError (503 AI_NOT_CONFIGURED) — there is no silent
 //     heuristic fallback any more.
 //   * Tests only: when ALLOW_MOCK_AI=true AND NODE_ENV=test, a deterministic

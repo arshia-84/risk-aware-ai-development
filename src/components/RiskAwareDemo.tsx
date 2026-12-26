@@ -566,7 +566,7 @@ export default function RiskAwareDemo({
         if (controller.signal.aborted) return;
         const msg =
           error instanceof ApiClientError && error.code === "AI_NOT_CONFIGURED"
-            ? "AI is not configured on the server. Set GEMINI_API_KEY (or AI_PROVIDER=openai with OPENAI_API_KEY) and restart the server."
+            ? "AI is not configured on the server. Set OPENAI_API_KEY (default AI_PROVIDER=kaya) and restart the server."
             : error instanceof ApiClientError
               ? `${error.message}`
               : error instanceof Error

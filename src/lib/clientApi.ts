@@ -49,7 +49,7 @@ export function describeGateError(error: unknown, role?: ActorRole): string {
       return "You are not signed in. Sign in as a security reviewer or admin to make this decision.";
     }
     if (error.code === "AI_NOT_CONFIGURED") {
-      return "AI is not configured on the server. Set GEMINI_API_KEY (or AI_PROVIDER=openai with OPENAI_API_KEY) and restart the server.";
+      return "AI is not configured on the server. Set OPENAI_API_KEY (default AI_PROVIDER=kaya) and restart the server.";
     }
     return `${error.code ? `${error.code} (HTTP ${error.status}): ` : `HTTP ${error.status}: `}${error.message}`;
   }

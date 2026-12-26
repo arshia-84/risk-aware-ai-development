@@ -21,7 +21,9 @@ describe("policy engine — payments, auth, RBAC pinned HIGH", () => {
     ["authorization", "Fix authorization on private workspace routes"],
     ["jwt", "Rotate JWT signing keys"],
     ["session", "Refactor session handling and expiry"],
+    ["token", "Rotate authentication token signing keys"],
     ["rbac", "Add RBAC team-scoping rules"],
+    ["role-based access control", "Implement role-based access control for workspace routes"],
     ["encryption", "Encrypt stored credentials at rest"],
     ["oauth", "Add Google OAuth login"],
   ])("pins a task mentioning %s to HIGH even with a low computed score", (_keyword, title) => {
