@@ -55,6 +55,15 @@ function llmFetch(markdown: string) {
   );
 }
 
+function geminiFetch(markdown: string) {
+  return vi.fn(async () =>
+    new Response(JSON.stringify({ output_text: markdown }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+}
+
 describe("generateHandoffPrompt", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

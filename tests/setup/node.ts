@@ -7,6 +7,7 @@
 // ALLOW_MOCK_AI off explicitly via vi.stubEnv.
 (process.env as Record<string, string | undefined>).NODE_ENV = "test";
 process.env.ALLOW_MOCK_AI = "true";
+delete process.env.GEMINI_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.AI_PROVIDER;
