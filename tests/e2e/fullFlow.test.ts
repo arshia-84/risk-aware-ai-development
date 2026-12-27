@@ -25,9 +25,9 @@ import { GET as healthGet } from "@/app/api/health/route";
 import { POST as approvePost } from "@/app/api/tasks/[id]/approve/route";
 import { GET as handoffGet } from "@/app/api/tasks/[id]/handoff/route";
 import { FileAuditLedgerStore } from "@lib/audit/store";
-import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
+import { clearAnalyzedGovernanceTasks } from "@lib/governance/taskRegistry";
+import { FixtureTaskRepository } from "../governance/helpers";
 import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
-import { DemoTaskRepository } from "@lib/governance/tasks";
 import { resetRateLimitsForTests } from "@lib/security/rateLimit";
 
 vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
@@ -70,7 +70,7 @@ beforeEach(async () => {
   clearAnalyzedGovernanceTasks(false);
   const ledger = new FileAuditLedgerStore({ filePath: path.join(auditDir, "audit-ledger.json") });
   const runtime: GovernanceRuntime = {
-    tasks: new DemoTaskRepository(),
+    tasks: new FixtureTaskRepository(),
     ledger,
     sideEffects: async () => ({
       enqueue: { attempted: false, queued: false, reason: "test-isolated" },
@@ -81,7 +81,7 @@ beforeEach(async () => {
     info: () => ({
       mode: "local-file" as const,
       ledger: ledger.info,
-      taskSource: "demo-catalog" as const,
+      taskSource: "local-registry" as const,
       note: "Isolated temporary file ledger for E2E tests.",
     }),
   };

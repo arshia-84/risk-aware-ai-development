@@ -9,9 +9,9 @@ import {
   rejectTask,
   validateMitigations,
 } from "@lib/governance/approvalService";
-import { DemoTaskRepository, type GovernanceTask, type GovernanceTaskRepository } from "@lib/governance/tasks";
+import { type GovernanceTask, type GovernanceTaskRepository } from "@lib/governance/tasks";
 import { makeActor } from "./actorFactory";
-import { storedTask, stubSideEffects } from "./helpers";
+import { FixtureTaskRepository, storedTask, stubSideEffects } from "./helpers";
 
 const REVIEWER = makeActor("security_reviewer");
 const DEVELOPER = makeActor("developer");
@@ -20,7 +20,7 @@ const ADMIN = makeActor("admin");
 function deps(overrides: { tasks?: GovernanceTaskRepository; ledger?: AuditLedgerStore } = {}) {
   const ledger = overrides.ledger ?? new InMemoryAuditLedgerStore();
   return {
-    tasks: overrides.tasks ?? new DemoTaskRepository(),
+    tasks: overrides.tasks ?? new FixtureTaskRepository(),
     ledger,
     sideEffects: stubSideEffects(),
     now: () => new Date("2026-12-24T10:00:00.000Z"),
@@ -263,13 +263,13 @@ describe("audit ledger writes", () => {
       taskTitle: "Payment Integration",
       riskLevel: "HIGH",
       riskScore: 94,
-      taskSource: "demo-catalog",
+      taskSource: "local-registry",
       projectId: "demo-project",
       actorEmail: "reviewer@example.com",
     });
     expect(entry.prevHash).toBe("0".repeat(64));
     expect(outcome.verification.valid).toBe(true);
-    expect(outcome.taskStatusUpdated).toBe(false); // demo catalog has no writable rows
+    expect(outcome.taskStatusUpdated).toBe(true); // the fixture repository is writables
 
     const stored = await dependencies.ledger.list();
     expect(stored).toHaveLength(1);
@@ -439,7 +439,7 @@ describe("task gating", () => {
         rationale: "Reviewed.",
         selectedMitigations: ["Argon2id/bcrypt hashing & short-lived access tokens"],
       },
-      { tasks: new DemoTaskRepository(), ledger, sideEffects: stubSideEffects() },
+      { tasks: new FixtureTaskRepository(), ledger, sideEffects: stubSideEffects() },
     );
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) {

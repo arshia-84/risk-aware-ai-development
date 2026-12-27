@@ -1,47 +1,11 @@
-// Shared client-side UI domain types.
-//
-// Finalization: the workspace UI is governance-only. There is no generated
-// code, diff, verification run, or pull-request state — a task's lifecycle is
-// PENDING -> (Human Approval Gate) -> APPROVED/REJECTED, and its deliverable
-// is the governance-signed handoff prompt.
+// Shared client-side UI domain types (Phase P3: demo-only task types removed;
+// the dashboard reads persisted projects directly).
 
 import type { AuditEntry } from "@lib/audit/types";
 import type { Role } from "@lib/auth/rbac";
-import type { PipelineStage, RiskDimensions, RiskLevel } from "@lib/risk/types";
+import type { PipelineStage } from "@lib/risk/types";
 
 export type ActorRole = Role; // "developer" | "security_reviewer" | "admin"
-export type RiskFilter = "ALL" | RiskLevel;
-
-export type UiTaskStatus = "PENDING" | "BLOCKED_APPROVAL" | "APPROVED" | "REJECTED";
-
-export interface DashboardTask {
-  id: string;
-  projectId: string;
-  title: string;
-  domain: string;
-  category: string;
-  affectedLayers: string[];
-  riskDimensions: RiskDimensions;
-  riskLevel: RiskLevel;
-  riskScore: number;
-  policyOverride: string | null;
-  whyRisky: string;
-  whatCouldGoWrong: string;
-  /** LLM-authored description from decomposition. */
-  description: string;
-  /** LLM-authored acceptance criteria from decomposition. */
-  acceptanceCriteria: string[];
-  blastRadius: string;
-  blastRadiusScore: number;
-  potentialConsequences: string[];
-  recommendedAction: string;
-  recommendedMitigations: string[];
-  status: UiTaskStatus;
-  approvedByHuman: boolean;
-  approvalEntryId?: string;
-  approvalEntryHash?: string;
-}
-
 export interface AuditChainBreak {
   index: number;
   entryId: string | null;

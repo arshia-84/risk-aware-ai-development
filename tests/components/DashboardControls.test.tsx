@@ -127,6 +127,12 @@ describe("NewAnalysisForm", () => {
 
     render(<NewAnalysisForm fetcher={fetcher as unknown as typeof fetch} onAnalyzed={onAnalyzed} />);
     await user.type(screen.getByLabelText(/Project name/i), "My Project");
+    await user.type(
+      screen.getByLabelText(/Requirement prompt/i),
+      "Build a project management application with authentication and payments.",
+    );
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     await user.click(screen.getByRole("button", { name: /Analyze & save project/i }));
 
     await waitFor(() => expect(onAnalyzed).toHaveBeenCalledWith("proj-new-1"));
@@ -151,6 +157,9 @@ describe("NewAnalysisForm", () => {
     );
 
     render(<NewAnalysisForm fetcher={fetcher as unknown as typeof fetch} />);
+    await user.type(screen.getByLabelText(/Requirement prompt/i), "Build a small project management tool.");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     await user.click(screen.getByRole("button", { name: /Analyze & save project/i }));
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard/projects/proj-redirect"));
   });

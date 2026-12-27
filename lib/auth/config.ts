@@ -19,8 +19,10 @@ export const SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
 
 /**
  * Routes that require a signed-in session. Matched on whole path segments.
- * "/" serves the risk workspace (same UI as /demo), so it is protected too;
- * it matches only the exact root path, never every route.
+ * "/" redirects signed-in users to /dashboard (Phase P3; the demo workspace
+ * was removed), so it is protected too; it matches only the exact root
+ * path, never every route. "/demo" is kept protected so legacy links land
+ * on the login redirect rather than revealing the route.
  */
 export const PROTECTED_PATHS = ["/", "/dashboard", "/demo"] as const;
 

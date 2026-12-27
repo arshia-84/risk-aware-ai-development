@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSessionActor } from "@lib/auth/session";
 import { POST as analyzeRoute } from "@/app/api/projects/analyze/route";
 import type { Role } from "@lib/auth/rbac";
-import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
+import { clearAnalyzedGovernanceTasks } from "@lib/governance/taskRegistry";
 import { clearLocalProjectsForTests, type GovernanceProjectRepository } from "@lib/governance/projects";
 import {
   resetGovernanceRuntime,

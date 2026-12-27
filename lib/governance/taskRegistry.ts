@@ -1,25 +1,15 @@
-// Trusted, server-side catalog & analyzed task registry for the governance layer.
-//
-// Two sources live here:
-//   1. Static canonical `DEMO_TASKS` — the 3 baseline HIGH-risk demo tasks used
-//      by Phase 3 tests and README curl examples (`authentication`,
-//      `payment-integration`, `authorization-system`). Never modified.
-//   2. Dynamic analyzed-task registry — populated server-side whenever
-//      `POST /api/projects/analyze` runs in local/no-DB mode, so every HIGH or
-//      MEDIUM component analyzed from any prompt can be legitimately approved,
-//      rejected, audited, executed, and sent through VCS policy without a DB.
+// Server-side analyzed-task registry (replaces the old static demo catalog).
 //
 // Analyzed tasks are kept on `globalThis` (shared across Next.js route chunks)
 // and persisted best-effort to `.governance/analyzed-tasks.json` when
-// `GOVERNANCE_AUDIT_STORE !== "memory"` (matching `FileAuditLedgerStore`).
-//
-// Phase 7 (TASK_NOT_FOUND root-cause fix): the registry is hydrated from that
+// `GOVERNANCE_AUDIT_STORE !== "memory"`. The registry is hydrated from that
 // JSON file at server startup (`loadAnalyzedTasksFromDisk`, called by
 // `createGovernanceRuntime`) and lazily on first lookup, so a process restart
-// in no-DB mode does not lose previously analyzed tasks. Previously the
-// in-memory map was only repopulated opportunistically, and a restart (or a
-// cleared map) made `findTask` miss tasks that were safe on disk.
-
+// in no-DB mode does not lose previously analyzed tasks.
+//
+// There is deliberately NO built-in/demo task data any more: the only tasks
+// this registry knows about are tasks a real analysis produced (or a test
+// fixture registered explicitly).
 import {
   dirnamePath,
   joinPath,
@@ -31,12 +21,8 @@ import {
   safeCwd,
   safePid,
 } from "../nodeBuiltins";
-import type { TaskDataSource } from "../audit/types";
 import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
 import type { GovernanceTask } from "./tasks";
-
-/** Synthetic project id used by the demo; `GET /api/projects/demo-project/audit`. */
-export const DEMO_PROJECT_ID = "demo-project";
 
 export interface StoredTaskDetail extends GovernanceTask {
   /** Phase 7: owning user of the project this task was analyzed under. */
@@ -68,83 +54,9 @@ export interface StoredTaskDetail extends GovernanceTask {
   handoffGeneratedAt?: string;
 }
 
-export const DEMO_TASKS: readonly StoredTaskDetail[] = [
-  {
-    id: "authentication",
-    projectId: DEMO_PROJECT_ID,
-    title: "Authentication",
-    domain: "security",
-    category: "SECURITY",
-    prompt: "Implement session issuance with password hashing, MFA review, and HttpOnly/SameSite cookie attributes.",
-    riskLevel: "HIGH",
-    riskScore: 88,
-    whyRisky: "Auth flaws compromise every user account simultaneously; AI-generated token or cookie logic carries high cryptographic risk.",
-    whatCouldGoWrong: "Weak session TTLs, missing HttpOnly/SameSite flags, timing leaks, or broken refresh-token rotation.",
-    blastRadius: "CRITICAL (88/100) across [frontend, backend, database] — Auth/AuthZ 92/100, Data Sensitivity 75/100, External API 40/100, Infra/Schema 45/100.",
-    blastRadiusScore: 88,
-    affectedLayers: ["frontend", "backend", "database"],
-    recommendedAction: "HOLD — Requires human security approval before code generation or PR merge.",
-    potentialConsequences: [
-      "Account takeover (ATO) across user base",
-      "Replayable session tokens after logout",
-    ],
-    recommendedMitigations: [
-      "Argon2id/bcrypt hashing & short-lived access tokens",
-      "HttpOnly, Secure, SameSite=Lax cookies + MFA review",
-    ],
-    source: "demo-catalog",
-  },
-  {
-    id: "payment-integration",
-    projectId: DEMO_PROJECT_ID,
-    title: "Payment Integration",
-    domain: "financial",
-    category: "PAYMENTS",
-    prompt: "Implement billing webhook verification with raw-body HMAC signature checks and idempotent subscription reconciliation.",
-    riskLevel: "HIGH",
-    riskScore: 94,
-    whyRisky: "Direct financial impact: bugs can double-charge customers, grant unpaid upgrades, or drop webhook reconciliation.",
-    whatCouldGoWrong: "Missing webhook HMAC verification allowing forged paid events, or non-idempotent retries causing duplicate charges.",
-    blastRadius: "CRITICAL (94/100) across [backend, frontend, external-ap] — Financial/Billing 96/100, External API 72/100, Data Sensitivity 78/100.",
-    blastRadiusScore: 94,
-    affectedLayers: ["backend", "frontend", "external-ap"],
-    recommendedAction: "HOLD — Requires human finance/security sign-off before code generation or PR merge.",
-    potentialConsequences: [
-      "Direct revenue loss or unauthorized refunds",
-      "Chargebacks and compliance/PCI audit failures",
-    ],
-    recommendedMitigations: [
-      "Verify raw-body webhook HMAC signatures",
-      "Enforce idempotency keys & ledger reconciliation",
-    ],
-    source: "demo-catalog",
-  },
-  {
-    id: "authorization-system",
-    projectId: DEMO_PROJECT_ID,
-    title: "Authorization System",
-    domain: "security",
-    category: "SECURITY",
-    prompt: "Implement a default-deny RBAC/ABAC policy engine with a centralized permission matrix and IDOR test coverage.",
-    riskLevel: "HIGH",
-    riskScore: 91,
-    whyRisky: "Authorization bypasses (IDOR / privilege escalation) let authenticated users read or mutate restricted resources.",
-    whatCouldGoWrong: "Default-allow fallbacks, missing ownership checks on delete/export routes, or stale role caches.",
-    blastRadius: "CRITICAL (91/100) across [backend, frontend, database] — Auth/AuthZ 95/100, Data Sensitivity 68/100, External API 45/100.",
-    blastRadiusScore: 91,
-    affectedLayers: ["backend", "frontend", "database"],
-    recommendedAction: "HOLD — Requires human authorization policy review before code generation or PR merge.",
-    potentialConsequences: [
-      "Privilege escalation from member to workspace admin",
-      "Unauthorized export or deletion of sensitive projects",
-    ],
-    recommendedMitigations: [
-      "Default-deny policy evaluation on every route",
-      "Centralized permission matrix + IDOR test suite",
-    ],
-    source: "demo-catalog",
-  },
-];
+
+/** Fallback project id for legacy registry rows written without one. */
+const LEGACY_PROJECT_ID = "legacy-project";
 
 const GLOBAL_REGISTRY_KEY = "__raad_analyzed_task_registry__";
 const MAX_REGISTERED_TASKS = 250;
@@ -195,7 +107,7 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
       if (typeof candidate.riskLevel !== "string") continue;
       map.set(candidate.id, {
         id: candidate.id,
-        projectId: typeof candidate.projectId === "string" ? candidate.projectId : DEMO_PROJECT_ID,
+        projectId: typeof candidate.projectId === "string" ? candidate.projectId : LEGACY_PROJECT_ID,
         title: candidate.title,
         prompt: typeof candidate.prompt === "string" ? candidate.prompt : candidate.title,
         riskLevel: candidate.riskLevel as RiskLevel,
@@ -203,7 +115,7 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
         recommendedMitigations: Array.isArray(candidate.recommendedMitigations)
           ? candidate.recommendedMitigations.filter((m): m is string => typeof m === "string")
           : [],
-        source: (candidate.source as TaskDataSource) ?? "demo-catalog",
+        source: candidate.source === "database" ? "database" : "local-registry",
         ownerId: typeof candidate.ownerId === "string" ? candidate.ownerId : undefined,
         ownerEmail: typeof candidate.ownerEmail === "string" ? candidate.ownerEmail : undefined,
         status: typeof candidate.status === "string" ? candidate.status : undefined,
@@ -229,7 +141,7 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
       });
     }
   } catch {
-    // Corrupt or unreadable cache file: ignore safely so the baseline catalog still works.
+    // Corrupt or unreadable cache file: ignore safely (registry starts empty).
   }
 }
 
@@ -324,7 +236,7 @@ export function updateAnalyzedTaskStatus(
 
 /**
  * Phase P1: caches a generated handoff prompt on an analyzed task (local mode).
- * Returns `false` for tasks this registry does not own (static catalog tasks).
+ * Returns `false` for unknown task ids.
  */
 export function updateAnalyzedTaskHandoff(
   taskId: string,
@@ -356,10 +268,6 @@ export function removeAnalyzedTasksByProject(projectId: string, env: NodeJS.Proc
   return removed;
 }
 
-export function findDemoTask(taskId: string): StoredTaskDetail | null {
-  return DEMO_TASKS.find((task) => task.id === taskId) ?? null;
-}
-
 export function findAnalyzedGovernanceTask(
   taskId: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -373,5 +281,5 @@ export function findStoredTaskDetail(
   taskId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): StoredTaskDetail | null {
-  return findAnalyzedGovernanceTask(taskId, env) ?? findDemoTask(taskId);
+  return findAnalyzedGovernanceTask(taskId, env);
 }

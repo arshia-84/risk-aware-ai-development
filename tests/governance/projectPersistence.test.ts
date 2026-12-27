@@ -24,7 +24,7 @@ import type { Role } from "@lib/auth/rbac";
 import {
   clearAnalyzedGovernanceTasks,
   loadAnalyzedTasksFromDisk,
-} from "@lib/governance/demoCatalog";
+} from "@lib/governance/taskRegistry";
 import {
   PersistenceError,
   persistAnalyzedProject,

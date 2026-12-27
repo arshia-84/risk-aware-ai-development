@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
 import { AccountHeader } from "@/components/auth/AccountHeader";
+import { PageTransition } from "@/components/ui/PageTransition";
 import { AuthProvider } from "@/components/auth/AuthProvider";
 import { getAppUrl } from "@lib/config/appUrl";
 
@@ -14,15 +15,17 @@ export const metadata: Metadata = {
 };
 
 // Phase 6: the Auth.js SessionProvider wraps the app so client components can read
-// the signed-in user (AccountHeader, RiskAwareDemo). Session checks that gate
-// routes happen in src/middleware.ts and on the server in each protected page.
+// the signed-in user (AccountHeader). Session checks that gate routes happen in
+// src/middleware.ts and on the server in each protected page. Phase P3 adds the
+// aurora background layer and Framer Motion page transitions.
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body className="bg-[#070b12] text-slate-100 antialiased">
+      <body className="text-slate-100 antialiased">
+        <div className="aurora" aria-hidden="true" />
         <AuthProvider>
           <AccountHeader />
-          {children}
+          <PageTransition>{children}</PageTransition>
         </AuthProvider>
       </body>
     </html>

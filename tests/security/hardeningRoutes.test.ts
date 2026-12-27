@@ -15,10 +15,10 @@ import { GET as healthGet } from "@/app/api/health/route";
 import { GET as auditGet } from "@/app/api/projects/[id]/audit/route";
 import { POST as approvePost } from "@/app/api/tasks/[id]/approve/route";
 import { FileAuditLedgerStore } from "@lib/audit/store";
-import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
+import { clearAnalyzedGovernanceTasks } from "@lib/governance/taskRegistry";
+import { FixtureTaskRepository } from "../governance/helpers";
 import { createLocalProjectRepository } from "@lib/governance/projects";
 import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
-import { DemoTaskRepository } from "@lib/governance/tasks";
 import { resetRateLimitsForTests } from "@lib/security/rateLimit";
 import nextConfig from "../../next.config";
 
@@ -45,7 +45,7 @@ const savedEnv: Record<string, string | undefined> = {};
 function makeRuntime(ledgerPathArg: string): GovernanceRuntime {
   const ledger = new FileAuditLedgerStore({ filePath: ledgerPathArg });
   return {
-    tasks: new DemoTaskRepository(),
+    tasks: new FixtureTaskRepository(),
     ledger,
     sideEffects: async () => ({
       enqueue: { attempted: false, queued: false, reason: "test-isolated" },
@@ -60,7 +60,7 @@ function makeRuntime(ledgerPathArg: string): GovernanceRuntime {
     info: () => ({
       mode: "local-file" as const,
       ledger: ledger.info,
-      taskSource: "demo-catalog" as const,
+      taskSource: "local-registry" as const,
       note: "Isolated temporary file ledger for hardening tests.",
     }),
   };

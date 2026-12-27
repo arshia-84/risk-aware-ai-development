@@ -3,9 +3,8 @@
 // Two repositories exist:
 //   * Prisma (`lib/governance/prismaTasks.ts`) — authoritative when a database
 //     is reachable; the persisted `User.role` wins over a claimed header role.
-//   * Demo catalog (`findDemoTask` in `./demoCatalog`) — the sandbox fallback
-//     used when Prisma is unavailable, so `/demo` can exercise the real
-//     governance endpoints without a database.
+//   * Local registry (`./taskRegistry`) — every task a real analysis
+//     produced in no-DB mode, so the governance endpoints work without a database.
 
 import type { Actor } from "../auth/actor";
 import type { Role } from "../auth/rbac";
@@ -13,10 +12,9 @@ import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types
 import type { TaskDataSource } from "../audit/types";
 import {
   findAnalyzedGovernanceTask,
-  findDemoTask,
-  updateAnalyzedTaskHandoff,
+    updateAnalyzedTaskHandoff,
   updateAnalyzedTaskStatus,
-} from "./demoCatalog";
+} from "./taskRegistry";
 
 export interface GovernanceTask {
   id: string;
@@ -84,20 +82,18 @@ export interface GovernanceTaskRepository {
 }
 
 /**
- * Repository over the static demo catalog + analyzed task registry.
- * Phase 7: decision status writes now update the analyzed registry (and its
- * JSON backing file), so an approval survives a restart in no-DB mode
- * instead of living only in the audit ledger. Static catalog tasks have no
- * writable row and still report `false` (their gate state is read back from
- * the ledger by the dashboard/handoff code).
+ * Repository over the analyzed task registry (no-DB mode).
+ * Decision status writes update the analyzed registry (and its JSON
+ * backing file), so an approval survives a restart in no-DB mode instead of
+ * living only in the audit ledger.
  */
-export class DemoTaskRepository implements GovernanceTaskRepository {
-  readonly kind: TaskDataSource = "demo-catalog";
+export class LocalTaskRepository implements GovernanceTaskRepository {
+  readonly kind: TaskDataSource = "local-registry";
 
   constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
 
   async findTask(taskId: string): Promise<GovernanceTask | null> {
-    return findDemoTask(taskId) ?? findAnalyzedGovernanceTask(taskId, this.env);
+    return findAnalyzedGovernanceTask(taskId, this.env);
   }
 
   async resolveActor(actor: Actor): Promise<ResolvedActor | null> {

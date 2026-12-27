@@ -11,9 +11,9 @@ import { POST as rejectPost } from "@/app/api/tasks/[id]/reject/route";
 import { GET as auditGet } from "@/app/api/projects/[id]/audit/route";
 import { GET as handoffGet } from "@/app/api/tasks/[id]/handoff/route";
 import { FileAuditLedgerStore } from "@lib/audit/store";
-import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
+import { clearAnalyzedGovernanceTasks } from "@lib/governance/taskRegistry";
+import { FixtureTaskRepository } from "../governance/helpers";
 import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
-import { DemoTaskRepository } from "@lib/governance/tasks";
 
 vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
 
@@ -48,7 +48,7 @@ describe("Phase 4 API routes integration (SSE analyze, handoff gate, audit)", ()
 
     const ledger = new FileAuditLedgerStore({ filePath: path.join(auditDir, "audit-ledger.json") });
     const runtime: GovernanceRuntime = {
-      tasks: new DemoTaskRepository(),
+      tasks: new FixtureTaskRepository(),
       ledger,
       sideEffects: async () => ({
         enqueue: { attempted: false, queued: false, reason: "test-isolated" },
@@ -59,7 +59,7 @@ describe("Phase 4 API routes integration (SSE analyze, handoff gate, audit)", ()
       info: () => ({
         mode: "local-file",
         ledger: ledger.info,
-        taskSource: "demo-catalog",
+        taskSource: "local-registry",
         note: "Isolated temporary file ledger for integration tests.",
       }),
     };

@@ -28,6 +28,9 @@ import { ReviewerRequestSection } from "@/components/dashboard/ReviewerRequestSe
 import { ProjectAuditDrawer } from "@/components/dashboard/ProjectAuditDrawer";
 import { AnalysisStatusPill, RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
 import { HandoffPromptSection } from "@/components/handoff/HandoffPromptSection";
+import { RiskDimensionBars } from "@/components/charts/RiskDimensionBars";
+import { RiskDistributionChart } from "@/components/charts/RiskDistributionChart";
+import { RiskGauge } from "@/components/charts/RiskGauge";
 import type { RiskLevel } from "@lib/risk/types";
 
 // Cloudflare Workers deployment via @opennextjs/cloudflare (OpenNext, see
@@ -53,14 +56,6 @@ function truncateHash(hash: string | null | undefined): string {
   return hash.length <= 18 ? hash : `${hash.slice(0, 12)}…${hash.slice(-4)}`;
 }
 
-const DIMENSION_LABELS: Array<[string, string]> = [
-  ["dataSensitivity", "Data sensitivity"],
-  ["authAuthzImpact", "Auth/AuthZ impact"],
-  ["financialBillingExposure", "Financial/Billing"],
-  ["infraSchemaMutation", "Infra/Schema"],
-  ["externalApiBlastRadius", "External API"],
-];
-
 function TaskCard({
   task,
   canDecide,
@@ -73,7 +68,7 @@ function TaskCard({
   actorRole: ProjectApprovalControlsRole;
 }) {
   return (
-    <article className="space-y-4 rounded-xl border border-slate-800 bg-[#0b111c] p-5" data-testid="project-task">
+    <article className="glass-card glass-card-hover space-y-4 p-5" data-testid="project-task">
       <header className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-white">{task.title}</h3>
@@ -103,31 +98,12 @@ function TaskCard({
       )}
 
       {task.riskDimensions && (
-        <dl className="grid gap-2 sm:grid-cols-5">
-          {DIMENSION_LABELS.map(([key, label]) => {
-            const value = (task.riskDimensions as Record<string, number> | undefined)?.[key] ?? 0;
-            return (
-              <div key={key} className="rounded-lg border border-slate-800 bg-slate-900/40 px-2.5 py-2">
-                <dt className="text-[10px] uppercase tracking-wide text-slate-500">{label}</dt>
-                <dd className="mt-0.5 text-sm font-semibold text-slate-100">
-                  {value}
-                  <span className="text-[10px] font-normal text-slate-500">/100</span>
-                </dd>
-                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-slate-800">
-                  <div
-                    className={value >= 70 ? "h-full bg-rose-400" : value >= 40 ? "h-full bg-amber-400" : "h-full bg-cyan-400"}
-                    style={{ width: `${Math.min(100, Math.max(0, value))}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </dl>
+        <RiskDimensionBars dimensions={task.riskDimensions} title={`Risk breakdown for ${task.title}`} />
       )}
 
       {task.recommendedMitigations.length > 0 && (
         <div>
-          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">Required controls</h4>
+          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">Required controls</h4>
           <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-slate-300">
             {task.recommendedMitigations.map((mitigation) => (
               <li key={mitigation}>{mitigation}</li>
@@ -272,13 +248,35 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         </span>
       </header>
 
+      <section aria-label="Risk overview" className="glass-card grid gap-6 p-5 sm:grid-cols-[auto_1fr] sm:items-center">
+        <RiskGauge score={project.highestRiskScore} label="Highest task risk" />
+        <div>
+          <h2 className="text-sm font-semibold text-white">Risk distribution</h2>
+          <div className="mt-3">
+            <RiskDistributionChart
+              counts={tasks.reduce<Partial<Record<RiskLevel, number>>>((acc, task) => {
+                acc[task.riskLevel] = (acc[task.riskLevel] ?? 0) + 1;
+                return acc;
+              }, {})}
+              title={`Risk distribution for ${project.name}`}
+              size={128}
+            />
+          </div>
+          <p className="mt-3 text-xs text-slate-500">
+            {project.highestRiskLevel
+              ? `Highest tier: ${project.highestRiskLevel} (${project.highestRiskScore}/100) across ${project.taskCount} tasks.`
+              : "No tasks analyzed yet."}
+          </p>
+        </div>
+      </section>
+
       <section aria-label="Tasks" className="space-y-4">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
           <ShieldAlert className="h-4 w-4 text-rose-300" aria-hidden />
           Tasks ({tasks.length})
         </h2>
         {tasks.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-slate-700 bg-[#0b111c] p-6 text-sm text-slate-400">
+          <p className="glass-card border-dashed p-6 text-sm text-slate-400">
             This project has no tasks yet. Use the Analyze action above to run its analysis once.
           </p>
         ) : (
@@ -318,7 +316,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         isRequester={isOwner}
       />
 
-      <section aria-label="Audit chain" className="rounded-xl border border-slate-800 bg-[#0b111c] p-5">
+      <section aria-label="Audit chain" className="glass-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
             <FileCheck2 className="h-4 w-4 text-cyan-300" aria-hidden />

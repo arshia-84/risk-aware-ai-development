@@ -47,7 +47,7 @@ function RequestRow({ request, showActions }: { request: ReviewRequestRecord; sh
     ? `@${request.requesterUsername}`
     : (request.requesterEmail ?? request.requesterId);
   return (
-    <li className="space-y-2 rounded-xl border border-slate-800 bg-[#0b111c] p-4" data-testid="inbox-request">
+    <li className="glass-card glass-card-hover space-y-2 p-4" data-testid="inbox-request">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-0.5">
           <p className="text-sm text-slate-200">
@@ -55,7 +55,7 @@ function RequestRow({ request, showActions }: { request: ReviewRequestRecord; sh
             {request.projectName ? (
               <Link
                 href={`/dashboard/projects/${encodeURIComponent(request.projectId)}`}
-                className="font-medium text-cyan-300 hover:underline"
+                className="font-medium text-sky-300 hover:underline"
               >
                 {request.projectName}
               </Link>
@@ -132,7 +132,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
       <MarkNotificationsRead />
       <header>
         <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-white">
-          <Inbox className="h-6 w-6 text-cyan-300" aria-hidden />
+          <Inbox className="h-6 w-6 text-sky-300" aria-hidden />
           Inbox
         </h1>
         <p className="mt-1 text-sm text-slate-400">
@@ -155,15 +155,15 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
             aria-current={tab === item.id ? "page" : undefined}
             className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
               tab === item.id
-                ? "bg-cyan-500 text-slate-950"
-                : "border border-slate-700 text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200"
+                ? "bg-sky-500 text-slate-950"
+                : "border border-slate-700 text-slate-300 hover:border-sky-500/40 hover:text-sky-200"
             }`}
           >
             {item.label}
             {item.count > 0 && (
               <span
                 className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                  tab === item.id ? "bg-slate-950/20 text-slate-950" : "bg-cyan-500/20 text-cyan-200"
+                  tab === item.id ? "bg-slate-950/20 text-slate-950" : "bg-sky-500/20 text-sky-200"
                 }`}
               >
                 {item.count}
@@ -174,7 +174,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
       </nav>
 
       {visible.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-slate-700 bg-[#0b111c] p-8 text-center text-sm text-slate-400" data-testid="inbox-empty">
+        <p className="glass-card border-dashed p-8 text-center text-sm text-slate-400" data-testid="inbox-empty">
           {tab === "pending" && "No pending review requests. When someone asks you to review a project, it lands here."}
           {tab === "history" && "No answered requests yet. Requests you accept or reject will show up here."}
           {tab === "responses" && "You have not received any responses yet. Requests you send appear here once answered."}
@@ -188,7 +188,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
       )}
 
       <p className="text-xs text-slate-500">
-        <Link href="/dashboard" className="text-cyan-300 underline-offset-2 hover:underline">
+        <Link href="/dashboard" className="text-sky-300 underline-offset-2 hover:underline">
           Back to your projects
         </Link>
       </p>

@@ -5,8 +5,8 @@ import { POST as approveRoute } from "@/app/api/tasks/[id]/approve/route";
 import { HANDOFF_FOOTER } from "@lib/ai/handoffPrompt";
 import { InMemoryAuditLedgerStore } from "@lib/audit/store";
 import { resetGovernanceRuntime, setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
-import { DemoTaskRepository, type GovernanceTask, type GovernanceTaskRepository } from "@lib/governance/tasks";
-import { createTestRuntime, getRequest, jsonRequest, stubSideEffects, taskParams } from "../governance/helpers";
+import { type GovernanceTask, type GovernanceTaskRepository } from "@lib/governance/tasks";
+import { createTestRuntime, FixtureTaskRepository, getRequest, jsonRequest, stubSideEffects, taskParams } from "../governance/helpers";
 import { sessionHeaders, signedOut } from "../auth/testSession";
 
 vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
@@ -25,7 +25,7 @@ afterEach(async () => {
 
 /** Repository with one task per tier, for LOW and MEDIUM coverage (the catalog is all HIGH). */
 function tierRepository(): GovernanceTaskRepository {
-  const base = new DemoTaskRepository();
+  const base = new FixtureTaskRepository();
   const tasks: Record<string, GovernanceTask> = {
     "docs-page": {
       id: "docs-page",
@@ -35,7 +35,7 @@ function tierRepository(): GovernanceTaskRepository {
       riskLevel: "LOW",
       riskScore: 18,
       recommendedMitigations: ["Input validation & boundary enforcement"],
-      source: "demo-catalog",
+      source: "local-registry",
     },
     "profile-crud": {
       id: "profile-crud",
@@ -45,11 +45,11 @@ function tierRepository(): GovernanceTaskRepository {
       riskLevel: "MEDIUM",
       riskScore: 57,
       recommendedMitigations: ["Rate limiting", "Input validation & boundary enforcement"],
-      source: "demo-catalog",
+      source: "local-registry",
     },
   };
   return {
-    kind: "demo-catalog",
+    kind: "local-registry",
     async findTask(taskId: string) {
       return tasks[taskId] ?? (await base.findTask(taskId));
     },

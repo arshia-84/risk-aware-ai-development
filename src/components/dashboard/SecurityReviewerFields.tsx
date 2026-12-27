@@ -31,7 +31,7 @@ export interface SecurityReviewerFieldsProps {
 }
 
 const inputClass =
-  "mt-1.5 w-full rounded-lg border border-slate-700 bg-[#0b111c] px-3 py-2 text-sm text-slate-100 outline-none placeholder:text-slate-600 focus:border-cyan-400";
+  "mt-1.5 w-full rounded-lg border border-slate-700 bg-[#0b111c] px-3 py-2 text-sm text-slate-100 outline-none placeholder:text-slate-600 focus:border-sky-400";
 
 export function SecurityReviewerFields({
   idPrefix,
@@ -53,7 +53,7 @@ export function SecurityReviewerFields({
 
       <label
         className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 ${
-          choice === "self" ? "border-cyan-500/50 bg-cyan-500/10" : "border-slate-800 bg-slate-900/40"
+          choice === "self" ? "border-sky-500/50 bg-sky-500/10" : "border-slate-800 bg-slate-900/40"
         } ${canSelfReview ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}
       >
         <input
@@ -63,7 +63,7 @@ export function SecurityReviewerFields({
           checked={choice === "self"}
           disabled={!canSelfReview}
           onChange={() => onChoiceChange("self")}
-          className="mt-0.5 accent-cyan-400"
+          className="mt-0.5 accent-sky-400"
         />
         <span>
           <span className="block text-sm font-medium text-slate-100">I will handle approvals myself</span>
@@ -79,7 +79,7 @@ export function SecurityReviewerFields({
 
       <label
         className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 ${
-          choice === "request" ? "border-cyan-500/50 bg-cyan-500/10" : "border-slate-800 bg-slate-900/40"
+          choice === "request" ? "border-sky-500/50 bg-sky-500/10" : "border-slate-800 bg-slate-900/40"
         } cursor-pointer`}
       >
         <input
@@ -88,7 +88,7 @@ export function SecurityReviewerFields({
           value="request"
           checked={choice === "request"}
           onChange={() => onChoiceChange("request")}
-          className="mt-0.5 accent-cyan-400"
+          className="mt-0.5 accent-sky-400"
         />
         <span>
           <span className="block text-sm font-medium text-slate-100">Request another reviewer</span>

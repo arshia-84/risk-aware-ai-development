@@ -29,7 +29,7 @@ import { generateHandoffPrompt } from "@lib/ai/llmHandoff";
 import { getHandoffAvailability, type HandoffApproval, type HandoffProjectContext } from "@lib/ai/handoffPrompt";
 import { AiNotConfiguredError, AiUpstreamError } from "@lib/ai/provider";
 import { getLatestTaskDecision } from "@lib/governance/auditLookup";
-import { findStoredTaskDetail } from "@lib/governance/demoCatalog";
+import { findStoredTaskDetail } from "@lib/governance/taskRegistry";
 import { getGovernanceRuntime } from "@lib/governance/runtime";
 import { formatZodIssues, internalErrorResponse, jsonError } from "@lib/security/http";
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";

@@ -15,7 +15,7 @@
 //     lives in `.governance/projects.json` next to the analyzed-tasks file
 //     (or in a process-global map when `GOVERNANCE_AUDIT_STORE=memory`, which
 //     is what tests use); the tasks themselves live in the analyzed-task
-//     registry (`demoCatalog.ts`). Projects that only exist as tasks in the
+//     registry (`taskRegistry.ts`). Projects that only exist as tasks in the
 //     registry (pre-Phase-7 files) are synthesized on read.
 //
 // A `ProjectRecord` always carries its tasks plus derived summary fields
@@ -39,12 +39,11 @@ import type { PrismaLikeClient } from "../audit/prismaStore";
 import type { AuditEntry } from "../audit/types";
 import type { RiskLevel } from "../risk/types";
 import {
-  DEMO_PROJECT_ID,
   listAnalyzedGovernanceTasks,
   registerAnalyzedGovernanceTasks,
   removeAnalyzedTasksByProject,
   type StoredTaskDetail,
-} from "./demoCatalog";
+} from "./taskRegistry";
 import { parseMitigations } from "./prismaTasks";
 
 export interface ProjectOwnerRef {
@@ -351,7 +350,7 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
     const tasks = listAnalyzedGovernanceTasks(env);
     const byProject = new Map<string, StoredTaskDetail[]>();
     for (const task of tasks) {
-      const projectId = task.projectId ?? DEMO_PROJECT_ID;
+      const projectId = task.projectId ?? "legacy-project";
       const group = byProject.get(projectId) ?? [];
       group.push(task);
       byProject.set(projectId, group);
@@ -366,7 +365,7 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
         id: projectId,
         ownerId: first?.ownerId ?? "anonymous",
         ...(first?.ownerEmail ? { ownerEmail: first.ownerEmail } : {}),
-        name: projectId === DEMO_PROJECT_ID ? "Demo Project" : projectId,
+        name: projectId,
         description: null,
         createdAt: times.length > 0 ? [...times].sort()[0] : new Date(0).toISOString(),
         updatedAt: maxIso(times),

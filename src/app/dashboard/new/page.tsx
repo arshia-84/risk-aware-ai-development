@@ -52,7 +52,7 @@ export default async function NewAnalysisPage() {
       {drafts.length > 0 && (
         <section
           aria-label="Existing drafts"
-          className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-950/10 p-5"
+          className="glass-card space-y-3 border-amber-500/30 bg-amber-950/10 p-5"
           data-testid="draft-projects"
         >
           <h2 className="flex items-center gap-2 text-sm font-semibold text-amber-100">
@@ -72,7 +72,7 @@ export default async function NewAnalysisPage() {
                 <span className="flex flex-wrap items-center gap-2">
                   <Link
                     href={`/dashboard/projects/${encodeURIComponent(project.id)}`}
-                    className="text-sm font-medium text-slate-100 hover:text-cyan-300"
+                    className="text-sm font-medium text-slate-100 hover:text-sky-300"
                   >
                     {project.name}
                   </Link>
@@ -101,7 +101,7 @@ export default async function NewAnalysisPage() {
       )}
 
       {analyzed.length > 0 && (
-        <section aria-label="Existing projects" className="rounded-xl border border-slate-800 bg-[#0b111c] p-4">
+        <section aria-label="Existing projects" className="glass-card p-4">
           <h2 className="text-sm font-semibold text-white">Already analyzed</h2>
           <p className="mt-1 text-xs text-slate-400">
             These projects are analyzed once and never re-run automatically. Open one to see its saved tasks,
@@ -112,7 +112,7 @@ export default async function NewAnalysisPage() {
               <li key={project.id}>
                 <Link
                   href={`/dashboard/projects/${encodeURIComponent(project.id)}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/20"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition hover:bg-sky-500/20"
                 >
                   {project.name}
                 </Link>
@@ -122,7 +122,7 @@ export default async function NewAnalysisPage() {
         </section>
       )}
 
-      <section className="rounded-xl border border-slate-800 bg-[#0b111c] p-5">
+      <section className="glass-card p-5">
         <NewAnalysisForm
           canSelfReview={user.role === "security_reviewer" || user.role === "admin"}
           currentUsername={user.username ?? null}

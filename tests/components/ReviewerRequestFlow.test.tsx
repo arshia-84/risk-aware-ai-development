@@ -1,8 +1,8 @@
 // Phase P2 — reviewer-request UI flows (client components).
 //
-//   * /dashboard/new: picking "Request another reviewer" requires a username
-//     (nothing is analyzed while it is empty); with one, the request is sent
-//     to the freshly analyzed project before navigating there.
+//   * /dashboard/new (stepped): picking "Request another reviewer" requires a
+//     username (nothing is analyzed while it is empty); with one, the request
+//     is sent to the freshly analyzed project before navigating there.
 //   * Project detail section: status line reflects the latest request and
 //     the requester can cancel a PENDING ask.
 //   * Inbox actions: Accept calls the accept endpoint.
@@ -82,8 +82,10 @@ describe("NewAnalysisForm security-reviewer choice (Phase P2)", () => {
 
     render(<NewAnalysisForm fetcher={fetcher} onAnalyzed={onAnalyzed} canSelfReview={false} currentUsername="dev1" />);
 
+    await user.type(screen.getByLabelText(/Requirement prompt/i), "Build a billing portal with webhooks.");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     await user.click(screen.getByRole("radio", { name: /Request another reviewer/i }));
-    await user.click(screen.getByRole("button", { name: /Analyze & save project/i }));
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/security reviewer's username/i);
     expect(calls).toHaveLength(0);
@@ -97,9 +99,12 @@ describe("NewAnalysisForm security-reviewer choice (Phase P2)", () => {
 
     render(<NewAnalysisForm fetcher={fetcher} onAnalyzed={onAnalyzed} canSelfReview={false} currentUsername="dev1" />);
 
+    await user.type(screen.getByLabelText(/Requirement prompt/i), "Build a billing portal with webhooks.");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     await user.click(screen.getByRole("radio", { name: /Request another reviewer/i }));
     await user.type(screen.getByLabelText(/Security reviewer username/i), "rev1");
     await user.type(screen.getByLabelText(/Message/i), "Please check the billing webhook.");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     await user.click(screen.getByRole("button", { name: /Analyze & save project/i }));
 
     await waitFor(() => expect(onAnalyzed).toHaveBeenCalledWith("proj-p2-new"));
@@ -111,8 +116,11 @@ describe("NewAnalysisForm security-reviewer choice (Phase P2)", () => {
     expect(body.message).toContain("billing webhook");
   });
 
-  it("shows the self option disabled for developers with the reason", () => {
+  it("shows the self option disabled for developers with the reason", async () => {
+    const user = userEvent.setup();
     render(<NewAnalysisForm canSelfReview={false} currentUsername="dev1" onAnalyzed={() => undefined} />);
+    await user.type(screen.getByLabelText(/Requirement prompt/i), "Build a billing portal with webhooks.");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
     const selfRadio = screen.getByRole("radio", { name: /I will handle approvals myself/i });
     expect(selfRadio).toBeDisabled();
     expect(screen.getByText(/Only security reviewers and admins can self-approve/i)).toBeInTheDocument();

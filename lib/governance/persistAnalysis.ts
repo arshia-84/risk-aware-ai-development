@@ -19,7 +19,7 @@
 //   * Local mode (no `DATABASE_URL`): tasks are registered in the analyzed
 //     task registry and the project metadata in `.governance/projects.json`,
 //     both under the signed-in owner when a session exists, so the data
-//     survives restarts (see `demoCatalog.loadAnalyzedTasksFromDisk`).
+//     survives restarts (see `taskRegistry.loadAnalyzedTasksFromDisk`).
 //
 // After a successful database write the tasks are also mirrored into the
 // local registry (best-effort, warned on failure) purely as a defensive
@@ -28,7 +28,7 @@
 import { randomHex } from "../crypto/randomHex";
 import type { PrismaLikeClient } from "../audit/prismaStore";
 import type { AnalyzedComponent } from "../risk/types";
-import { DEMO_PROJECT_ID, registerAnalyzedGovernanceTasks, type StoredTaskDetail } from "./demoCatalog";
+import { registerAnalyzedGovernanceTasks, type StoredTaskDetail } from "./taskRegistry";
 import {
   createLocalProjectRepository,
   createPrismaProjectRepository,
@@ -79,7 +79,7 @@ export function toStoredTaskDetail(
   component: AnalyzedComponent,
   projectId: string,
   prompt: string,
-  source: "database" | "demo-catalog",
+  source: "database" | "local-registry",
   owner?: ProjectOwnerRef,
 ): StoredTaskDetail {
   const mitigations =
@@ -128,10 +128,9 @@ export async function persistAnalyzedProject(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<PersistAnalysisOutcome> {
   const owner = input.owner;
-  // A signed-in owner with no explicit project id gets a fresh project per
-  // analysis (the `/dashboard/new` flow). Legacy unauthenticated local calls
-  // keep the historical `demo-project` default.
-  const projectId = input.projectId?.trim() || (owner ? generateProjectId() : DEMO_PROJECT_ID);
+  // No explicit project id always means a fresh project per analysis (the
+  // `/dashboard/new` flow); there is no shared/global fallback project.
+  const projectId = input.projectId?.trim() || generateProjectId();
   const projectName = input.projectName?.trim() || "Risk-Aware Project";
   const databaseMode = runtime?.mode === "prisma" || isDatabaseConfigured(env);
 
@@ -204,7 +203,7 @@ export async function persistAnalyzedProject(
 
   // Local mode: registry + projects.json, owned by the session user when known.
   const storedTasks = input.components.map((component) =>
-    toStoredTaskDetail(component, projectId, input.prompt, "demo-catalog", owner),
+    toStoredTaskDetail(component, projectId, input.prompt, "local-registry", owner),
   );
   const repository = runtime?.projects ?? createLocalProjectRepository({ env });
   // A runtime injected with a Prisma-mode project repository but a local task

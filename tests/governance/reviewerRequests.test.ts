@@ -457,7 +457,7 @@ describe("designated-reviewer gate on task approval", () => {
 describe("approval service designated gate (unit)", () => {
   function stubTasks(riskLevel: "HIGH" | "MEDIUM"): GovernanceTaskRepository {
     return {
-      kind: "demo-catalog",
+      kind: "local-registry",
       async findTask() {
         return storedTask({ id: "task-gated", projectId: "proj-x", riskLevel, recommendedMitigations: ["M1"] });
       },

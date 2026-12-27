@@ -6,7 +6,7 @@
 // Phase 7 defensive fallback: when Prisma mode is active but a task is not in
 // the database (e.g. it was analyzed while the database was down and only
 // reached `.governance/analyzed-tasks.json`), `findTask` checks the local
-// registry/demo catalog before returning `null`. This is the lookup half of
+// registry before returning `null`. This is the lookup half of
 // the `TASK_NOT_FOUND` root-cause fix: a store switch between analyze and
 // handoff/approve can no longer produce a spurious 404. The fallback is
 // logged as a warning and never overrides a database hit.
@@ -17,10 +17,9 @@ import type { PrismaLikeClient } from "../audit/prismaStore";
 import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
 import {
   findAnalyzedGovernanceTask,
-  findDemoTask,
-  updateAnalyzedTaskHandoff,
+    updateAnalyzedTaskHandoff,
   updateAnalyzedTaskStatus,
-} from "./demoCatalog";
+} from "./taskRegistry";
 import type { DecisionTaskStatus, GovernanceTask, GovernanceTaskRepository, ResolvedActor } from "./tasks";
 
 interface PrismaTaskRow {
@@ -88,7 +87,7 @@ export function createPrismaTaskRepository(
   env: NodeJS.ProcessEnv = process.env,
 ): GovernanceTaskRepository & { prismaClient: PrismaLikeClient } {
   function localFallback(taskId: string, reason: string): GovernanceTask | null {
-    const fallback = findAnalyzedGovernanceTask(taskId, env) ?? findDemoTask(taskId);
+    const fallback = findAnalyzedGovernanceTask(taskId, env);
     if (!fallback) return null;
     console.warn(
       `[governance] task "${taskId}" not found via Prisma (${reason}); using the local registry fallback (project=${
@@ -120,7 +119,7 @@ export function createPrismaTaskRepository(
       // Rich detail (prompt text, blast radius, …) is not fully stored in
       // TaskComponent; when a local copy exists, use it to fill the gaps —
       // the database row remains authoritative for tier/score/status.
-      const detail = findAnalyzedGovernanceTask(taskId, env) ?? findDemoTask(taskId);
+      const detail = findAnalyzedGovernanceTask(taskId, env);
       const projectOwnerId =
         row.project && typeof row.project.ownerId === "string" ? row.project.ownerId : undefined;
       return {

@@ -168,7 +168,7 @@ export class FileAuditLedgerStore implements AuditLedgerStore {
   private async read(): Promise<InMemoryAuditLedgerStore> {
     // No filesystem in this runtime (Cloudflare Edge without a reachable
     // database): degrade to the in-memory store, mirroring the sync local
-    // fallbacks in `lib/governance/{projects,demoCatalog}.ts`. On Node the
+    // fallbacks in `lib/governance/{projects,taskRegistry}.ts`. On Node the
     // builtin is present and the corrupt-ledger fail-loud behavior below is
     // unchanged.
     if (!getAsyncFs()) return new InMemoryAuditLedgerStore();

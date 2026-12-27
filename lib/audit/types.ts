@@ -7,7 +7,7 @@ import type { RiskLevel } from "../risk/types";
 export type AuditDecision = "APPROVED" | "REJECTED";
 
 /** Where the risk/mitigation data for an entry came from. */
-export type TaskDataSource = "database" | "demo-catalog";
+export type TaskDataSource = "database" | "local-registry";
 
 /** Risk context frozen at decision time, stored verbatim in the ledger. */
 export interface AuditRiskSnapshot {

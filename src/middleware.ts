@@ -2,7 +2,7 @@
 // (OpenNext bundles it separately from the Node-runtime routes), so it uses
 // the edge-safe config only (no Prisma/bcrypt).
 //
-// Protected: / (the workspace), /dashboard and /dashboard/*, /demo and /demo/*.
+// Protected: / (redirects to /dashboard), /dashboard and /dashboard/*, /demo and /demo/* (legacy redirect).
 // An unauthenticated request is redirected to /login?callbackUrl=<original path>.
 // The redirect is built here, not by Auth.js, so it uses the pinned public origin
 // (lib/config/appUrl `getAppUrl()` — NEXT_PUBLIC_APP_URL/NEXTAUTH_URL) instead of

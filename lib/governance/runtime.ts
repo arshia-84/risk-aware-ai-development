@@ -4,7 +4,7 @@
 // Selection order:
 //   1. Prisma + PostgreSQL, when `DATABASE_URL` is set *and* the client
 //      connects (probed with `SELECT 1`);
-//   2. otherwise a deterministic local fallback: the demo task catalog plus a
+//   2. otherwise a deterministic local fallback: the analyzed task registry plus a
 //      JSON-file audit ledger (`GOVERNANCE_AUDIT_STORE=file`, default) or an
 //      in-memory ledger (`GOVERNANCE_AUDIT_STORE=memory`, used by tests).
 //
@@ -34,7 +34,7 @@ import {
 import type { AuditStoreInfo, TaskDataSource } from "../audit/types";
 import { createPrismaAuditLedgerStore, type PrismaLikeClient } from "../audit/prismaStore";
 import type { DecisionSideEffects } from "./approvalService";
-import { loadAnalyzedTasksFromDisk } from "./demoCatalog";
+import { loadAnalyzedTasksFromDisk } from "./taskRegistry";
 import {
   createLocalProjectRepository,
   createPrismaProjectRepository,
@@ -42,7 +42,7 @@ import {
 } from "./projects";
 import { createPrismaTaskRepository } from "./prismaTasks";
 import { createDevelopmentSideEffects } from "./sideEffects";
-import { DemoTaskRepository, type GovernanceTaskRepository } from "./tasks";
+import { LocalTaskRepository, type GovernanceTaskRepository } from "./tasks";
 import {
   createLocalReviewerRequestRepository,
   createPrismaReviewerRequestRepository,
@@ -155,7 +155,7 @@ function noteForMode(mode: PersistenceMode): string {
   }
 }
 
-/** Deterministic fallback runtime: demo catalog + local ledger. */
+/** Deterministic fallback runtime: analyzed task registry + local ledger. */
 export function createLocalGovernanceRuntime(env: NodeJS.ProcessEnv = process.env): GovernanceRuntime {
   const storeMode = (env.GOVERNANCE_AUDIT_STORE ?? "file").trim().toLowerCase();
   const mode: PersistenceMode = storeMode === "memory" ? "local-memory" : "local-file";
@@ -169,7 +169,7 @@ export function createLocalGovernanceRuntime(env: NodeJS.ProcessEnv = process.en
 
   const projects = createLocalProjectRepository({ env });
   return {
-    tasks: new DemoTaskRepository(env),
+    tasks: new LocalTaskRepository(env),
     ledger,
     sideEffects: createDevelopmentSideEffects({ env }),
     mode,
@@ -186,7 +186,7 @@ export function createLocalGovernanceRuntime(env: NodeJS.ProcessEnv = process.en
         };
       },
     }),
-    info: () => ({ mode, ledger: ledger.info, taskSource: "demo-catalog", note: noteForMode(mode) }),
+    info: () => ({ mode, ledger: ledger.info, taskSource: "local-registry", note: noteForMode(mode) }),
   };
 }
 

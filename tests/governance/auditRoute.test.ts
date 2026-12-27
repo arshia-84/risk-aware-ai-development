@@ -17,7 +17,7 @@ function runtimeWith(entries: AuditEntry[]): GovernanceRuntime {
   return {
     ...base,
     ledger,
-    info: () => ({ mode: "local-memory", ledger: ledger.info, taskSource: "demo-catalog", note: "test runtime" }),
+    info: () => ({ mode: "local-memory", ledger: ledger.info, taskSource: "local-registry", note: "test runtime" }),
   };
 }
 

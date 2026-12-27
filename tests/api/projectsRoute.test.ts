@@ -9,7 +9,7 @@ import { GET as auditRoute } from "@/app/api/projects/[id]/audit/route";
 import { POST as approveRoute } from "@/app/api/tasks/[id]/approve/route";
 import { GET as handoffRoute } from "@/app/api/tasks/[id]/handoff/route";
 import type { Role } from "@lib/auth/rbac";
-import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
+import { clearAnalyzedGovernanceTasks } from "@lib/governance/taskRegistry";
 import { clearLocalProjectsForTests } from "@lib/governance/projects";
 import { getGovernanceRuntime, resetGovernanceRuntime, setGovernanceRuntime } from "@lib/governance/runtime";
 import { resetRateLimitsForTests } from "@lib/security/rateLimit";

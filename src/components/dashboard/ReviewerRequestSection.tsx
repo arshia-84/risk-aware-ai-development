@@ -127,11 +127,11 @@ export function ReviewerRequestSection({
   return (
     <section
       aria-label="Security reviewer"
-      className="space-y-4 rounded-xl border border-slate-800 bg-[#0b111c] p-5"
+      className="glass-card space-y-4 p-5"
       data-testid="reviewer-request-section"
     >
       <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-        <ShieldCheck className="h-4 w-4 text-cyan-300" aria-hidden />
+        <ShieldCheck className="h-4 w-4 text-sky-300" aria-hidden />
         Security reviewer
       </h2>
 
@@ -177,7 +177,7 @@ export function ReviewerRequestSection({
           <button
             type="submit"
             disabled={busy !== null}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-2 text-sm font-semibold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.25)] transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-sm font-semibold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.25)] transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none"
           >
             {busy === "send" ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Send className="h-4 w-4" aria-hidden />}
             {choice === "self" ? "Handle approvals myself" : "Send reviewer request"}

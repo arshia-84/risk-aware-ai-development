@@ -2,12 +2,139 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Phase P3 design tokens — deep navy/black base with a soft blue aurora glow.
+ * Primary accent is blue/cyan; red is reserved for HIGH-risk accents.
+ */
 :root {
   color-scheme: dark;
+  --bg-base: #05070d;
+  --bg-panel: rgba(13, 22, 38, 0.72);
+  --border-soft: rgba(125, 190, 255, 0.14);
+  --border-strong: rgba(125, 190, 255, 0.28);
+  --glow-blue: rgba(56, 189, 248, 0.16);
+  --glow-deep: rgba(37, 99, 235, 0.14);
+  --radius-card: 1rem;
 }
 
 html,
 body {
   padding: 0;
   margin: 0;
+}
+
+body {
+  background:
+    radial-gradient(1100px 600px at 15% -10%, rgba(37, 99, 235, 0.16), transparent 60%),
+    radial-gradient(900px 520px at 90% -20%, rgba(56, 189, 248, 0.12), transparent 55%),
+    linear-gradient(180deg, #070b14 0%, var(--bg-base) 45%, #04060b 100%);
+  background-attachment: fixed;
+  font-family:
+    ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Animated aurora layer (fixed, behind content). Disabled for reduced motion. */
+.aurora {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+}
+.aurora::before,
+.aurora::after {
+  content: "";
+  position: absolute;
+  width: 60vmax;
+  height: 60vmax;
+  border-radius: 9999px;
+  filter: blur(90px);
+  opacity: 0.55;
+}
+.aurora::before {
+  top: -25vmax;
+  left: -12vmax;
+  background: radial-gradient(circle at 40% 40%, rgba(59, 130, 246, 0.32), transparent 65%);
+  animation: aurora-drift-a 26s ease-in-out infinite alternate;
+}
+.aurora::after {
+  right: -18vmax;
+  bottom: -30vmax;
+  background: radial-gradient(circle at 60% 60%, rgba(14, 165, 233, 0.26), transparent 65%);
+  animation: aurora-drift-b 32s ease-in-out infinite alternate;
+}
+@keyframes aurora-drift-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(9vmax, 5vmax, 0) scale(1.12); }
+}
+@keyframes aurora-drift-b {
+  from { transform: translate3d(0, 0, 0) scale(1.08); }
+  to { transform: translate3d(-8vmax, -6vmax, 0) scale(0.96); }
+}
+
+/* Glassy card surface used across dashboard pages. */
+.glass-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  backdrop-filter: blur(14px);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 18px 40px rgba(0, 0, 0, 0.35);
+}
+.glass-card-hover {
+  transition:
+    transform 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+.glass-card-hover:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 22px 48px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(56, 189, 248, 0.08),
+    0 12px 36px rgba(37, 99, 235, 0.16);
+}
+
+/* Skeleton loading blocks (dashboard lists). */
+.skeleton {
+  border-radius: 0.75rem;
+  background: linear-gradient(
+    100deg,
+    rgba(148, 197, 255, 0.06) 40%,
+    rgba(148, 197, 255, 0.14) 50%,
+    rgba(148, 197, 255, 0.06) 60%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.6s linear infinite;
+}
+@keyframes skeleton-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+
+::selection {
+  background: rgba(56, 189, 248, 0.35);
+  color: #e0f2fe;
+}
+
+:focus-visible {
+  outline: 2px solid rgba(56, 189, 248, 0.75);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora::before,
+  .aurora::after,
+  .skeleton {
+    animation: none;
+  }
+  .glass-card-hover {
+    transition: none;
+  }
+  .glass-card-hover:hover {
+    transform: none;
+  }
 }

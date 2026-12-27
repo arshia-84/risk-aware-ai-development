@@ -100,7 +100,7 @@ function readSnapshot(raw: unknown, fallbackProjectId: string | null): AuditRisk
     riskLevel: isRiskLevel(value.riskLevel) ? value.riskLevel : "HIGH",
     riskScore: typeof value.riskScore === "number" ? value.riskScore : 0,
     recommendedMitigations: stringArray(value.recommendedMitigations),
-    taskSource: value.taskSource === "demo-catalog" ? "demo-catalog" : "database",
+    taskSource: value.taskSource === "database" ? "database" : "local-registry",
     projectId: typeof value.projectId === "string" ? value.projectId : fallbackProjectId,
     actorEmail: typeof value.actorEmail === "string" ? value.actorEmail : "",
   };

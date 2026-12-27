@@ -16,10 +16,10 @@ import {
   clearAnalyzedGovernanceTasks,
   loadAnalyzedTasksFromDisk,
   registerAnalyzedGovernanceTasks,
-} from "@lib/governance/demoCatalog";
+} from "@lib/governance/taskRegistry";
 import { resetGovernanceRuntime, setGovernanceRuntime } from "@lib/governance/runtime";
-import { DemoTaskRepository, type GovernanceTask, type GovernanceTaskRepository } from "@lib/governance/tasks";
-import { createTestRuntime, getRequest, taskParams } from "../governance/helpers";
+import { type GovernanceTask, type GovernanceTaskRepository } from "@lib/governance/tasks";
+import { createTestRuntime, FixtureTaskRepository, getRequest, taskParams } from "../governance/helpers";
 import { sessionHeaders } from "../auth/testSession";
 
 vi.mock("@lib/auth/session", () => ({ readSessionActor: vi.fn(async () => null) }));
@@ -232,7 +232,7 @@ describe("cached handoff prompts — local (no-DB) registry", () => {
             riskLevel: "LOW",
             riskScore: 18,
             recommendedMitigations: ["Input validation & boundary enforcement"],
-            source: "demo-catalog",
+            source: "local-registry",
             status: "PENDING",
             createdAt: now,
             updatedAt: now,
@@ -241,7 +241,7 @@ describe("cached handoff prompts — local (no-DB) registry", () => {
         env,
       );
 
-      setGovernanceRuntime(createTestRuntime({ tasks: new DemoTaskRepository(env), env }));
+      setGovernanceRuntime(createTestRuntime({ tasks: new FixtureTaskRepository(env), env }));
       const first = await handoff("local-cache-task");
       expect(first.status).toBe(200);
       const firstBody = (await first.json()) as { prompt: string; cached: boolean; stored: boolean };
@@ -251,7 +251,7 @@ describe("cached handoff prompts — local (no-DB) registry", () => {
       // --- simulated restart: drop memory, reload the registry from disk ---
       clearAnalyzedGovernanceTasks(false, env);
       loadAnalyzedTasksFromDisk(env);
-      setGovernanceRuntime(createTestRuntime({ tasks: new DemoTaskRepository(env), env }));
+      setGovernanceRuntime(createTestRuntime({ tasks: new FixtureTaskRepository(env), env }));
 
       vi.stubEnv("ALLOW_MOCK_AI", "false");
       vi.stubEnv("GEMINI_API_KEY", "");
