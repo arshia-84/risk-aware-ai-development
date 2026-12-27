@@ -244,7 +244,23 @@ async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRu
 
 /** Builds a runtime from the environment (Prisma when reachable, else local). */
 export async function createGovernanceRuntime(env: NodeJS.ProcessEnv = process.env): Promise<GovernanceRuntime> {
-  return (await createPrismaRuntime(env)) ?? createLocalGovernanceRuntime(env);
+  try {
+    return (await createPrismaRuntime(env)) ?? createLocalGovernanceRuntime(env);
+  } catch (error) {
+    // The Prisma path can throw AFTER its connectivity probe succeeds (while
+    // wiring the repositories) and the local builder can throw on a runtime
+    // without a filesystem; either would reject the module-cached
+    // `runtimePromise` and 500 every subsequent request until the Worker
+    // restarts. Fall back to the local runtime, which is proven to work on
+    // Cloudflare Workers (in-memory stores) and Node. The original error is
+    // logged so a real construction failure stays observable.
+    console.warn(
+      `[governance] runtime construction failed; falling back to the local runtime: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return createLocalGovernanceRuntime(env);
+  }
 }
 
 let runtimePromise: Promise<GovernanceRuntime> | null = null;

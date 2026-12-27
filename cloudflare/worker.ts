@@ -63,4 +63,32 @@ export { DOQueueHandler, DOShardedTagCache, BucketCachePurge } from "../.open-ne
 // lazily loaded Next.js handler runs its first query.
 globalThis.__PRISMA_QUERY_COMPILER_WASM__ = queryCompilerWasm;
 
+// Cloudflare's Workers runtime fails an in-flight request (HTTP 1101/500,
+// surfaced in Workers Logs as a bare async stack frame) when a promise rejects
+// with no `.catch()` — the Web `unhandledrejection` event — even if the
+// request's own logic completed fine. Every async operation in the app is
+// guarded (try/catch or `.catch`), so the only unhandled rejections that can
+// reach the runtime are *background* work spawned by Prisma's client engine
+// and the Neon serverless driver (`lib/prisma.ts`): query-compiler
+// initialization, adapter connection/fetch teardown, etc. Those promises are
+// not chained to any awaited query, so they escape the app's try/catch.
+// Next.js only `console.error`s them via its Node-style
+// `process.on("unhandledRejection")` handler, which has no `preventDefault`
+// and so cannot stop workerd from failing the fetch — `GET /dashboard` hit
+// exactly this in production. Prevent the default here (after logging, for
+// observability) so a Prisma/Neon background hiccup never turns a page that
+// renders fine into a 500.
+type PromiseRejectionEventLike = { reason?: unknown; preventDefault: () => void };
+const suppressBackgroundUnhandledRejection = (event: PromiseRejectionEventLike): void => {
+  const reason = event.reason;
+  console.warn(
+    "[worker] suppressed unhandled promise rejection (background library work, e.g. Prisma/Neon):",
+    reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason),
+  );
+  event.preventDefault();
+};
+(globalThis as {
+  addEventListener?: (type: "unhandledrejection", listener: (event: PromiseRejectionEventLike) => void) => void;
+}).addEventListener?.("unhandledrejection", suppressBackgroundUnhandledRejection);
+
 export default openNextWorker;

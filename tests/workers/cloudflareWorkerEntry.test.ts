@@ -43,4 +43,19 @@ describe("cloudflare/worker.ts", () => {
 
     expect(wranglerConfig).toMatch(/"main"\s*:\s*"cloudflare\/worker\.ts"/);
   });
+
+  it("suppresses background unhandled promise rejections so Prisma/Neon can't 500 a request", async () => {
+    // workerd fails an in-flight request when a promise rejects with no
+    // `.catch()` (the Web `unhandledrejection` event). The app's request code
+    // is fully guarded, so the only unhandled rejections are background work
+    // spawned by Prisma's client engine / the Neon adapter (`lib/prisma.ts`),
+    // which `GET /dashboard` hit in production. Next.js only `console.error`s
+    // those via its Node-style `process.on("unhandledRejection")` handler
+    // (no `preventDefault`), so the entry must register a Web-style handler
+    // that calls `preventDefault()` itself.
+    const entry = await readRepoFile("cloudflare/worker.ts");
+
+    expect(entry).toContain('"unhandledrejection"');
+    expect(entry).toContain("preventDefault()");
+  });
 });
