@@ -101,15 +101,19 @@ not conjure a filesystem or native binaries:
   signup failing with "Account storage is unavailable" and login returning
   HTTP 500, compounded by Auth.js rejecting the forwarded host
   (`UntrustedHost`) when host trust was off in production.
-* Even the client-engine client's *default Node entry point* loads the
-  Query Compiler WASM with `fs.readFileSync(query_compiler_bg.wasm)`,
-  which throws `[unenv] fs.readFileSync is not implemented yet!` on the
-  first query in Workers (signup hit this). `lib/prisma.ts` therefore
-  overrides the generated `compilerWasm` loader via Prisma's
-  `configOverride` hook to instantiate the WASM from the base64 copy
-  shipped inside `@prisma/client` — no filesystem, no bare `.wasm`
-  import (which OpenNext's tracer does not emit) — identically in Node
-  and Workers. Do not remove it without re-verifying bundling end to end.
+* The generated default Node entry point loads the Query Compiler WASM with
+  `fs.readFileSync(query_compiler_bg.wasm)`, which throws
+  `[unenv] fs.readFileSync is not implemented yet!` on the first query in
+  Workers (signup hit this). The Next server bundler aliases the application
+  import to Prisma's generated `node_modules/.prisma/client/wasm.js` entry and
+  enables webpack's async WebAssembly support. This is Prisma's client-engine
+  WASM runtime, compatible with the Neon driver adapter (unlike `/edge`, which does
+  not accept driver adapters. `lib/prisma.ts` then uses Prisma's
+  `configOverride` to provide its packaged JS glue and base64 WASM module
+  directly, so no filesystem loader or bare `.wasm` asset is required. Unit coverage
+  exercises the Worker `SELECT 1` probe with `fs.readFileSync` configured to
+  throw, and the OpenNext bundle is audited for the generated Node fs-loader
+  signatures. Keep both the generated-WASM alias and the override.
 * The one shared client (`lib/prisma.ts`) is the only `PrismaClient`
   construction site in the codebase; it uses `@prisma/adapter-neon` +
   `@neondatabase/serverless` with the **pooled** `DATABASE_URL`.
@@ -151,12 +155,9 @@ The deployment configuration lives in three repo files:
 
 ```bash
 npx wrangler login                 # once, authenticate the Wrangler CLI
-npx prisma generate                # fresh checkout (npm install's
-                                   # @prisma/client postinstall usually
-                                   # already generated the client)
 NEXT_PUBLIC_APP_URL=https://risk-aware-ai-development.<account>.workers.dev \
 NEXTAUTH_URL=https://risk-aware-ai-development.<account>.workers.dev \
-  npm run build:worker             # = npx opennextjs-cloudflare build
+  npm run build:worker             # generates Prisma, then runs OpenNext with the unsupported-Next opt-in
 npm run deploy:worker              # = npx wrangler deploy
 ```
 
@@ -167,7 +168,7 @@ deploying, build first and run `npx wrangler dev`.
 
 | Setting | Value |
 | --- | --- |
-| Build command | `npm run build:worker` (= `npx opennextjs-cloudflare build`) |
+| Build command | `npm run build:worker` (Prisma generate, OpenNext build with the unsupported-Next opt-in, then Worker bundle audit) |
 | Deploy command | `npm run deploy:worker` (= `npx wrangler deploy`) |
 | Worker entry point / assets | `.open-next/worker.js` / `.open-next/assets` (from `wrangler.jsonc`) |
 | Root directory | `/` (repo root) |

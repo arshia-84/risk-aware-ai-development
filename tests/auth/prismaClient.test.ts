@@ -2,8 +2,9 @@
 // `@prisma/client` mocked out: the sandbox cannot reach Neon and none is
 // needed — adapter construction, client caching, and missing-URL errors are
 // fully observable through the mocks. This is the module every production
-// PrismaClient creation now flows through (Cloudflare Edge compatibility).
+// PrismaClient creation now flows through (Cloudflare Workers compatibility).
 
+import fs from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@prisma/adapter-neon", () => ({
@@ -14,9 +15,18 @@ vi.mock("@prisma/adapter-neon", () => ({
 }));
 
 vi.mock("@prisma/client", () => ({
-  PrismaClient: vi.fn(function (this: { options?: unknown; $disconnect?: unknown }, options: unknown) {
+  PrismaClient: vi.fn(function (
+    this: { options?: unknown; $disconnect?: unknown; $queryRawUnsafe?: unknown },
+    options: unknown,
+  ) {
     this.options = options;
     this.$disconnect = vi.fn(async () => undefined);
+    // The Worker-runtime probe below exercises the real Prisma SELECT 1 call
+    // contract without needing a live Neon database in unit tests.
+    this.$queryRawUnsafe = vi.fn(async (query: string) => {
+      if (query !== "SELECT 1") throw new Error(`Unexpected probe query: ${query}`);
+      return [{ "?column?": 1 }];
+    });
     return this;
   }),
 }));
@@ -86,15 +96,52 @@ describe("createPrismaClient", () => {
       };
     };
 
-    // Untouched config fields pass through; the generated getRuntime is kept.
+    // Untouched config fields pass through; the generated relative loader is
+    // replaced by Prisma's packaged JS glue module.
     expect(config.generator).toEqual({ name: "client" });
-    expect(config.compilerWasm.getRuntime).toBe(getRuntime);
+    expect(config.compilerWasm.getRuntime).not.toBe(getRuntime);
+    await expect(config.compilerWasm.getRuntime()).resolves.toBeTruthy();
+    expect(getRuntime).not.toHaveBeenCalled();
 
     // The WASM loader no longer touches the filesystem: it instantiates the
     // embedded module in memory (and would fail if it called fs).
     const compiled = await config.compilerWasm.getQueryCompilerWasmModule();
     expect(compiled).toBeInstanceOf(WebAssembly.Module);
     expect(generatedLoader).not.toHaveBeenCalled();
+  });
+
+  it("runs a simulated Worker SELECT 1 probe with unenv-style fs.readFileSync disabled", async () => {
+    const readFileSync = vi.spyOn(fs, "readFileSync").mockImplementation(() => {
+      throw new Error("[unenv] fs.readFileSync is not implemented yet!");
+    });
+
+    try {
+      const client = createPrismaClient(uniqueUrl("worker-probe")) as unknown as {
+        $queryRawUnsafe: (query: string) => Promise<Array<Record<string, unknown>>>;
+      };
+      const [options] = clientSpy.mock.calls.at(-1) as unknown as [
+        {
+          __internal: {
+            configOverride: (config: Record<string, unknown>) => Record<string, unknown>;
+          };
+        },
+      ];
+      const config = options.__internal.configOverride({}) as {
+        compilerWasm: {
+          getQueryCompilerWasmModule: () => Promise<WebAssembly.Module>;
+        };
+      };
+
+      // Exercise the in-memory WASM loader and the same SELECT 1 call made by
+      // the production connectivity probe, without needing a live Neon DB.
+      await expect(config.compilerWasm.getQueryCompilerWasmModule()).resolves.toBeInstanceOf(
+        WebAssembly.Module,
+      );
+      await expect(client.$queryRawUnsafe("SELECT 1")).resolves.toEqual([{ "?column?": 1 }]);
+      expect(readFileSync).not.toHaveBeenCalled();
+    } finally {
+      readFileSync.mockRestore();
+    }
   });
 
   it("supplies a fallback WASM-bindgen glue loader when the generated config has none", async () => {
