@@ -101,6 +101,15 @@ not conjure a filesystem or native binaries:
   signup failing with "Account storage is unavailable" and login returning
   HTTP 500, compounded by Auth.js rejecting the forwarded host
   (`UntrustedHost`) when host trust was off in production.
+* Even the client-engine client's *default Node entry point* loads the
+  Query Compiler WASM with `fs.readFileSync(query_compiler_bg.wasm)`,
+  which throws `[unenv] fs.readFileSync is not implemented yet!` on the
+  first query in Workers (signup hit this). `lib/prisma.ts` therefore
+  overrides the generated `compilerWasm` loader via Prisma's
+  `configOverride` hook to instantiate the WASM from the base64 copy
+  shipped inside `@prisma/client` — no filesystem, no bare `.wasm`
+  import (which OpenNext's tracer does not emit) — identically in Node
+  and Workers. Do not remove it without re-verifying bundling end to end.
 * The one shared client (`lib/prisma.ts`) is the only `PrismaClient`
   construction site in the codebase; it uses `@prisma/adapter-neon` +
   `@neondatabase/serverless` with the **pooled** `DATABASE_URL`.

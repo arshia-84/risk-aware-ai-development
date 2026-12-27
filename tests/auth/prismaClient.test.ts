@@ -21,6 +21,15 @@ vi.mock("@prisma/client", () => ({
   }),
 }));
 
+// lib/prisma.ts embeds the Query Compiler WASM (base64) instead of letting
+// the generated client read it from disk via fs.readFileSync — the call
+// that throws "[unenv] fs.readFileSync is not implemented yet!" in
+// Cloudflare Workers. Mock it with a minimal valid WASM module
+// (base64 of the 8-byte empty module) so the loader is exercised for real.
+vi.mock("@prisma/client/runtime/query_compiler_bg.postgresql.wasm-base64.mjs", () => ({
+  wasm: "AGFzbQEAAAA=",
+}));
+
 import { PrismaNeon } from "@prisma/adapter-neon";
 import { PrismaClient } from "@prisma/client";
 import { createPrismaClient, disconnectPrismaClient, getPrismaClient } from "@lib/prisma";
@@ -50,6 +59,64 @@ describe("createPrismaClient", () => {
 
     const [options] = clientSpy.mock.calls[0] as unknown as [{ adapter: { config: unknown } }];
     expect(options.adapter).toEqual({ config: { connectionString: url } });
+  });
+
+  it("overrides the generated WASM loader with the embedded-base64 one (no fs.readFileSync in Workers)", async () => {
+    createPrismaClient(uniqueUrl("override"));
+
+    const [options] = clientSpy.mock.calls[0] as unknown as [
+      {
+        __internal: {
+          configOverride: (config: Record<string, unknown>) => Record<string, unknown>;
+        };
+      },
+    ];
+    const getRuntime = vi.fn(async () => ({ QueryCompiler: class {} }));
+    const generatedLoader = vi.fn(async () => {
+      throw new Error("[unenv] fs.readFileSync is not implemented yet!");
+    });
+    const config = options.__internal.configOverride({
+      generator: { name: "client" },
+      compilerWasm: { getRuntime, getQueryCompilerWasmModule: generatedLoader },
+    }) as {
+      generator: unknown;
+      compilerWasm: {
+        getRuntime: () => Promise<unknown>;
+        getQueryCompilerWasmModule: () => Promise<unknown>;
+      };
+    };
+
+    // Untouched config fields pass through; the generated getRuntime is kept.
+    expect(config.generator).toEqual({ name: "client" });
+    expect(config.compilerWasm.getRuntime).toBe(getRuntime);
+
+    // The WASM loader no longer touches the filesystem: it instantiates the
+    // embedded module in memory (and would fail if it called fs).
+    const compiled = await config.compilerWasm.getQueryCompilerWasmModule();
+    expect(compiled).toBeInstanceOf(WebAssembly.Module);
+    expect(generatedLoader).not.toHaveBeenCalled();
+  });
+
+  it("supplies a fallback WASM-bindgen glue loader when the generated config has none", async () => {
+    createPrismaClient(uniqueUrl("override-fallback"));
+
+    const [options] = clientSpy.mock.calls[0] as unknown as [
+      {
+        __internal: {
+          configOverride: (config: Record<string, unknown>) => Record<string, unknown>;
+        };
+      },
+    ];
+    const config = options.__internal.configOverride({}) as {
+      compilerWasm: {
+        getRuntime: () => Promise<unknown>;
+        getQueryCompilerWasmModule: () => Promise<unknown>;
+      };
+    };
+
+    expect(config.compilerWasm.getRuntime).toBeTypeOf("function");
+    await expect(config.compilerWasm.getRuntime()).resolves.toBeTruthy();
+    await expect(config.compilerWasm.getQueryCompilerWasmModule()).resolves.toBeInstanceOf(WebAssembly.Module);
   });
 
   it("throws a clear error and constructs nothing when no connection string is given", () => {
