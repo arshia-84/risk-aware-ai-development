@@ -3,9 +3,9 @@
 // Phase P2: "Security reviewer" choice shared by the new-analysis form and
 // the project-detail reviewer section.
 //
-//   * "self"    — I will handle approvals myself (only security_reviewer /
-//                 admin accounts may pick this; everyone else sees it disabled
-//                 with the reason).
+//   * "self"    — I will handle approvals myself (any signed-in project owner
+//                 may pick this — it is the owner's decision; the choice is the
+//                 consent that designates them as the HIGH-risk approver).
 //   * "request" — Request another reviewer: their unique `@username` is
 //                 REQUIRED, plus an optional message (max 1000 chars).
 //   * "later"   — neither picked yet (the form default); submitting without a
@@ -70,9 +70,9 @@ export function SecurityReviewerFields({
           <span className="mt-0.5 block text-[11px] text-slate-400">
             {canSelfReview
               ? currentUsername
-                ? `You (${`@${currentUsername}`}) become the designated approver for HIGH-risk tasks.`
-                : "You become the designated approver for HIGH-risk tasks."
-              : "Only security reviewers and admins can self-approve — ask a reviewer or admin by username instead."}
+                ? `You (${`@${currentUsername}`}) become the designated approver for HIGH-risk tasks. This is your decision as the project owner.`
+                : "You become the designated approver for HIGH-risk tasks. This is your decision as the project owner."
+              : "Self-approval is unavailable for this project — ask another reviewer by username instead."}
           </span>
         </span>
       </label>

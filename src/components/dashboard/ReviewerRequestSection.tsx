@@ -5,8 +5,9 @@
 // Shows the latest review-request state (none / waiting for @username /
 // accepted by @username / rejected by @username / cancelled), lets the
 // requester cancel a PENDING ask, and — while no reviewer is pending or
-// accepted — offers the two choices: handle approvals myself (reviewer/admin
-// accounts only) or request another reviewer by username + optional message.
+// accepted — offers the two choices: handle approvals myself (any project
+// owner — it is the owner's decision) or request another reviewer by
+// username + optional message.
 //
 // Phase P4: ANY existing user can be asked. When the addressed user is a
 // developer, the status line says they must opt in (tick "I agree to act as

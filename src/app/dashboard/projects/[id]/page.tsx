@@ -307,7 +307,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
               }
             : null
         }
-        canSelfReview={isApproverRole}
+        canSelfReview
         currentUsername={currentUsername}
         isRequester={isOwner}
       />

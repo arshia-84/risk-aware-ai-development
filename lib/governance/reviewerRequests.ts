@@ -247,16 +247,14 @@ export async function createReviewRequest(
   const actorUser = await deps.requests.findUserByEmail(input.actor.email).catch(() => null);
   const requesterUsername = actorUsernameOf(input.actor, actorUser);
   const selfDesignated = Boolean(requesterUsername) && requesterUsername === reviewerUsername;
-  // Naming yourself skips the request/accept round-trip, so it stays limited to
-  // the review roles: a developer opts in by accepting a request that was
-  // addressed to them (with the explicit checkbox), not by self-approving.
-  if (selfDesignated && input.actor.role !== "security_reviewer" && input.actor.role !== "admin") {
-    return failure(
-      403,
-      "REVIEWER_ROLE_REQUIRED",
-      "Only a security reviewer or admin can handle approvals themselves — ask another reviewer to review this project.",
-    );
-  }
+  // Self-designation ("I will handle approvals myself") is the project owner's
+  // decision: any signed-in user — including a developer — may name themselves
+  // as the designated approver for their own project. The act of choosing this
+  // option is the explicit consent (mirroring the opt-in checkbox a developer
+  // ticks when accepting a request addressed to them), so it starts ACCEPTED
+  // and skips the request/accept round-trip. The approval service still
+  // enforces the HIGH-risk gate per project: only the designated reviewer (or
+  // an admin) may decide HIGH-risk tasks.
 
   const existing = await deps.requests.listRequests({ projectId: project.id });
   const pending = existing.find((r) => r.status === "PENDING");

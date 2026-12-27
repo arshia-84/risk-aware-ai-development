@@ -316,6 +316,22 @@ describe("POST /api/projects/[id]/reviewer-request", () => {
     expect(json.request.reviewerId).toBe(REV1.id);
   });
 
+  it("self-designation by a developer starts ACCEPTED (the owner's decision)", async () => {
+    // A developer who owns a project may name themselves as the designated
+    // approver ("I will handle approvals myself"). The choice is the consent,
+    // so it skips the request/accept round-trip and starts ACCEPTED — the same
+    // as a security reviewer. The HIGH-risk approval gate then allows them as
+    // the project's designated reviewer (see approvalService.recordDecision).
+    signIn(DEV1);
+    const response = await createRequest("proj-1", { reviewerUsername: "dev1" });
+    expect(response.status).toBe(201);
+    const json = await response.json();
+    expect(json.selfDesignated).toBe(true);
+    expect(json.request.status).toBe("ACCEPTED");
+    expect(json.request.reviewerId).toBe(DEV1.id);
+    expect(json.reviewerRole).toBe("developer");
+  });
+
   it("rate limits repeated requests per project (5/min → 429)", async () => {
     signIn(DEV1);
     let lastStatus = 0;
