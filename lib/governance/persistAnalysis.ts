@@ -35,7 +35,7 @@ import {
   type GovernanceProjectRepository,
   type ProjectOwnerRef,
 } from "./projects";
-import type { GovernanceRuntime } from "./runtime";
+import { rebuildGovernanceRuntime, type GovernanceRuntime } from "./runtime";
 
 export interface PersistAnalysisInput {
   projectId?: string;
@@ -143,11 +143,24 @@ export async function persistAnalyzedProject(
       );
     }
     if (runtime?.mode !== "prisma") {
-      throw new PersistenceError(
-        500,
-        "PERSISTENCE_FAILED",
-        "DATABASE_URL is configured but PostgreSQL/Prisma is unavailable, so the analysis cannot be persisted to the database. Refusing to silently fall back to the local registry in database mode — start the database, or unset DATABASE_URL to run with the local file store.",
-      );
+      // The cached runtime is the local fallback (the Prisma reachability probe
+      // failed on a cold start, most likely a probe timeout before the Neon
+      // WebSocket/TLS handshake completed). A cold-start timeout must not
+      // permanently doom every analysis: retry the probe once. If the Worker
+      // has warmed up (or the database has recovered) the Prisma runtime is
+      // restored and cached for all later requests. If it still fails, refuse
+      // to silently fall back to the local registry — an analysis persisted
+      // only in-memory on Workers is lost when the isolate recycles.
+      const retried = await rebuildGovernanceRuntime(env);
+      if (retried.mode === "prisma") {
+        runtime = retried;
+      } else {
+        throw new PersistenceError(
+          500,
+          "PERSISTENCE_FAILED",
+          "DATABASE_URL is configured but PostgreSQL/Prisma is unavailable (the reachability probe failed after a retry), so the analysis cannot be persisted to the database. Refusing to silently fall back to the local registry in database mode — start the database, or unset DATABASE_URL to run with the local file store.",
+        );
+      }
     }
 
     const storedTasks = input.components.map((component) =>

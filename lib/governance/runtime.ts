@@ -126,7 +126,24 @@ export interface GovernanceRuntimeInfo {
   note: string;
 }
 
-const PRISMA_PROBE_TIMEOUT_MS = 2_500;
+/**
+ * How long the `SELECT 1` reachability probe may take before the Prisma path
+ * falls back to the local runtime. Configurable via
+ * `PRISMA_PROBE_TIMEOUT_MS` (milliseconds).
+ *
+ * The default (8s) is generous on purpose: on a cold Cloudflare Worker the
+ * first query pays for the lazily-imported server bundle, the WASM Query
+ * Compiler initialization, and the Neon adapter's WebSocket/TLS handshake to
+ * the pooler — easily 3–6s. The old 2.5s default fired before the connection
+ * was even established, so the probe always failed on a cold start and the
+ * cached local runtime then refused every analysis (`PERSISTENCE_FAILED`).
+ */
+const PRISMA_PROBE_TIMEOUT_MS = readProbeTimeout(process.env);
+
+function readProbeTimeout(env: NodeJS.ProcessEnv): number {
+  const raw = Number(env.PRISMA_PROBE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 1_000 ? Math.min(raw, 30_000) : 8_000;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -209,8 +226,15 @@ async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRu
     client = candidate;
     if (!candidate.$queryRawUnsafe) throw new Error("Prisma client has no $queryRawUnsafe (client not generated).");
     await withTimeout(candidate.$queryRawUnsafe("SELECT 1"), PRISMA_PROBE_TIMEOUT_MS);
-  } catch {
-    // No database (or no generated client): fall through to the local runtime.
+  } catch (error) {
+    // No database (or no generated client, or the probe timed out on a cold
+    // start): fall through to the local runtime. Log the reason so a real
+    // connectivity failure is diagnosable instead of silently degrading.
+    console.warn(
+      `[governance] Prisma runtime probe failed (DATABASE_URL is set); using the local runtime for now: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
     // Evict the cached shared client so a later retry rebuilds it from scratch.
     try {
       const { disconnectPrismaClient } = await import("../prisma");
@@ -288,5 +312,23 @@ export async function resetGovernanceRuntime(): Promise<void> {
 export async function getGovernanceRuntime(env: NodeJS.ProcessEnv = process.env): Promise<GovernanceRuntime> {
   if (injectedRuntime) return injectedRuntime;
   if (!runtimePromise) runtimePromise = createGovernanceRuntime(env);
+  return runtimePromise;
+}
+
+/**
+ * Clears the cached runtime and rebuilds it from the environment, re-running
+ * the Prisma reachability probe. Used by the analysis write path
+ * (`persistAnalyzedProject`) when the cached runtime is the local fallback but
+ * `DATABASE_URL` is set: a cold-start probe timeout must not permanently doom
+ * every analysis — the first write retries the probe, and if the Worker has
+ * since warmed up (or the database has recovered) the Prisma runtime is
+ * restored and cached for all later requests.
+ *
+ * Read paths keep using the cached runtime (they work fine with the local
+ * fallback); only the write path, which genuinely needs the database, retries.
+ */
+export async function rebuildGovernanceRuntime(env: NodeJS.ProcessEnv = process.env): Promise<GovernanceRuntime> {
+  if (injectedRuntime) return injectedRuntime;
+  runtimePromise = createGovernanceRuntime(env);
   return runtimePromise;
 }

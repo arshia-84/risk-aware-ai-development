@@ -514,6 +514,35 @@ describe("database-mode analyze persistence", () => {
       ),
     ).rejects.toMatchObject({ status: 500, code: "PERSISTENCE_FAILED" });
   });
+
+  it("retries the Prisma probe on the write path when the cached runtime is local (cold-start self-heal)", async () => {
+    // Simulate a cold-start probe timeout: the cached runtime handed to the
+    // persistence layer is the local fallback, even though DATABASE_URL is set.
+    process.env.DATABASE_URL = "postgresql://user:pass@ep-warmed-pooler.neon.tech/db";
+    const localRuntime = createTestLocalRuntime();
+
+    // The Worker has since warmed up: the retry probe succeeds. Setting the
+    // injected runtime makes `rebuildGovernanceRuntime` return a Prisma
+    // runtime (mirroring a successful re-probe after the cold start).
+    const fake = makeFakePrisma();
+    setGovernanceRuntime(prismaRuntime(fake));
+
+    const outcome = await persistAnalyzedProject(
+      localRuntime,
+      {
+        prompt: PROMPT,
+        components: [makeComponent("unit-retry-task", "LOW")],
+        owner: { id: "user-x", email: "x@example.com" },
+      },
+      process.env,
+    );
+
+    // The retry succeeded: the project was persisted to the (fake) database,
+    // not the local registry.
+    expect(outcome.persisted).toBe("database");
+    expect(fake.projects.size).toBe(1);
+    expect([...fake.tasks.values()].some((t) => t.id === "unit-retry-task")).toBe(true);
+  });
 });
 
 function createTestLocalRuntime(): GovernanceRuntime {
