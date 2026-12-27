@@ -16,6 +16,18 @@
 //     driver (@neondatabase/serverless) over HTTP/WebSocket — both available
 //     in Cloudflare Workers (with the `nodejs_compat` flag) and in
 //     Node >= 22 (global WebSocket) for local dev and the seed script.
+//   * The generated Node entry point loads the Query Compiler WASM with
+//     `fs.readFileSync(query_compiler_bg.wasm)`. Workers has no filesystem:
+//     under `nodejs_compat` the unenv polyfill throws
+//     "[unenv] fs.readFileSync is not implemented yet!" on the first query
+//     (signup was the first DB-backed request to hit it). Whether a bundler
+//     resolves the generated client's `workerd` entry (which imports a bare
+//     `.wasm` file that neither OpenNext's tracer nor esbuild reliably
+//     emits) is outside our control, so `createPrismaClient` overrides the
+//     generated `compilerWasm` loader via Prisma's `configOverride` hook:
+//     the compiler WASM is embedded as base64 (shipped with @prisma/client
+//     itself) and instantiated in memory — no filesystem, no bare `.wasm`
+//     import, identical behavior in Node and Workers.
 //   * The connection string comes from `DATABASE_URL` (the POOLED Neon
 //     endpoint). Migrations/introspection use the direct (unpooled) string
 //     via `directUrl = env("DIRECT_URL")` in the schema and are run locally
@@ -27,13 +39,70 @@
 // try/catch around this module (it throws synchronously on a missing URL,
 // and its failed dynamic import is caught by the caller).
 
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { PrismaNeon } from "@prisma/adapter-neon";
+// The Query Compiler WASM for PostgreSQL, embedded as base64 by
+// @prisma/client itself (the same module its edge runtime uses). Importing
+// it is a plain string constant — no filesystem access, in any bundler.
+import { wasm as queryCompilerWasmBase64 } from "@prisma/client/runtime/query_compiler_bg.postgresql.wasm-base64.mjs";
 
 /** The application-wide Prisma client type (generated, engine-free). */
 export type AppPrismaClient = PrismaClient;
 
 const clients = new Map<string, PrismaClient>();
+
+/**
+ * Structural subset of the generated client's internal config — only the
+ * `compilerWasm` loader slots we override. (`configOverride` is typed in
+ * the runtime's `PrismaClientOptions`, but @prisma/client's generated
+ * options type omits `__internal`, so the options object is cast below.)
+ */
+type GeneratedClientConfig = {
+  compilerWasm?: {
+    getRuntime: () => Promise<unknown>;
+    getQueryCompilerWasmModule: () => Promise<unknown>;
+  };
+  [field: string]: unknown;
+};
+
+function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  if (typeof Buffer !== "undefined") {
+    return Uint8Array.from(Buffer.from(base64, "base64"));
+  }
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+let queryCompilerWasmModule: Promise<WebAssembly.Module> | undefined;
+
+/**
+ * Loads the Query Compiler WASM from the embedded base64 copy. Replaces the
+ * generated loader's `fs.readFileSync(...query_compiler_bg.wasm)`, which
+ * throws under Workers' unenv `node:fs` polyfill. Compiled once per isolate.
+ */
+function loadQueryCompilerWasmModule(): Promise<WebAssembly.Module> {
+  queryCompilerWasmModule ??= Promise.resolve().then(
+    () => new WebAssembly.Module(decodeBase64ToBytes(queryCompilerWasmBase64)),
+  );
+  return queryCompilerWasmModule;
+}
+
+/**
+ * Fallback WASM-bindgen glue loader, used only if a generated entry point
+ * arrives without `compilerWasm.getRuntime` (e.g. the edge entry). The
+ * default generated entry supplies its own relative require, which the
+ * bundlers already resolve and trace.
+ */
+async function loadQueryCompilerRuntime(): Promise<unknown> {
+  const glue = (await import("@prisma/client/runtime/query_compiler_bg.postgresql.js")) as {
+    default?: unknown;
+  };
+  return glue.default ?? glue;
+}
 
 function requireConnectionString(connectionString: string | undefined, caller: string): string {
   const url = connectionString?.trim();
@@ -53,7 +122,24 @@ function requireConnectionString(connectionString: string | undefined, caller: s
 export function createPrismaClient(connectionString: string): AppPrismaClient {
   const url = requireConnectionString(connectionString, "createPrismaClient");
   const adapter = new PrismaNeon({ connectionString: url });
-  return new PrismaClient({ adapter });
+  // `__internal.configOverride` is Prisma's own hook for adjusting the
+  // generated client config (typed in the runtime options). We use it to
+  // swap the Query Compiler WASM loader for the embedded-base64 one — see
+  // the module header. The `as unknown as` cast is needed because the
+  // generated `PrismaClientOptions` type does not declare `__internal`.
+  const options = {
+    adapter,
+    __internal: {
+      configOverride: (config: GeneratedClientConfig): GeneratedClientConfig => ({
+        ...config,
+        compilerWasm: {
+          getRuntime: config.compilerWasm?.getRuntime ?? loadQueryCompilerRuntime,
+          getQueryCompilerWasmModule: loadQueryCompilerWasmModule,
+        },
+      }),
+    },
+  };
+  return new PrismaClient(options as unknown as Prisma.PrismaClientOptions);
 }
 
 /**
