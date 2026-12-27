@@ -44,7 +44,7 @@ import {
   removeAnalyzedTasksByProject,
   type StoredTaskDetail,
 } from "./taskRegistry";
-import { parseRiskDimensions } from "../risk/dimensions";
+import { normalizeRiskDimensions, parseRiskDimensions } from "../risk/dimensions";
 import { parseMitigations } from "./prismaTasks";
 
 export interface ProjectOwnerRef {
@@ -210,7 +210,20 @@ function buildRecord(meta: ProjectMetaInput, tasks: readonly StoredTaskDetail[])
     // Any `analysisStatus` / `analyzedAt` carried by the meta is overridden by
     // the resolved lifecycle values below.
     ...meta,
-    tasks: tasks.map((task) => ({ ...task, recommendedMitigations: [...task.recommendedMitigations] })),
+    tasks: tasks.map((task) => ({
+      ...task,
+      recommendedMitigations: [...task.recommendedMitigations],
+      // Read-time back-fill: tasks persisted before the pipeline normalized
+      // all-zero dimensions (an LLM that copied the schema example's `0`
+      // placeholders) would render empty "Risk breakdown" bars. Derive
+      // non-zero dimensions from the stored risk score + category so existing
+      // projects display filled bars without a re-analysis. Non-zero stored
+      // dimensions are preserved unchanged.
+      riskDimensions: normalizeRiskDimensions(task.riskDimensions, task.riskScore, {
+        category: task.category,
+        domain: task.domain,
+      }) ?? task.riskDimensions,
+    })),
     taskCount: tasks.length,
     highestRiskLevel: highest.level,
     highestRiskScore: highest.score,
