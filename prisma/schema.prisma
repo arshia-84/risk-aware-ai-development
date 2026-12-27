@@ -13,8 +13,9 @@
 // @prisma/adapter-neon and the `prisma` CLI are pinned to the same 6.x version.
 
 generator client {
-  provider   = "prisma-client-js"
-  engineType = "client"
+  provider = "prisma-client"   // مهم: باید prisma-client باشد، نه prisma-client-js
+  runtime  = "cloudflare"      // مهم: این خط کلیدی است
+  output   = "../src/generated/prisma" // مسیر خروجی دلخواه
 }
 
 datasource db {
