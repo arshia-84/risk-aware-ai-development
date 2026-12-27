@@ -28,12 +28,13 @@
 //   RATE_LIMIT_TASKS_PER_MINUTE=120          POST /api/tasks/[id]/*
 //   RATE_LIMIT_AUDIT_PER_MINUTE=120          GET  /api/projects/[id]/audit
 //   RATE_LIMIT_AUTH_PER_MINUTE=30            POST /api/auth/signup, /api/auth/callback/credentials
+//   RATE_LIMIT_REVIEWER_REQUEST_PER_MINUTE=5 POST /api/projects/[id]/reviewer-request (per project)
 //   RATE_LIMIT_TRUST_PROXY_HEADERS=true      honour X-Forwarded-For
 
 import { NextResponse } from "next/server";
 import { loadNodeBuiltin, safeCwd } from "../nodeBuiltins";
 
-export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "audit" | "auth";
+export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "audit" | "auth" | "reviewer-request";
 
 export type RateLimitStoreKind = "memory" | "redis" | "redis-fallback-memory" | "disabled";
 
@@ -62,6 +63,9 @@ export const RATE_LIMIT_DEFAULTS: Record<RateLimitBucket, number> = {
   tasks: 120,
   audit: 120,
   auth: 30,
+  // Phase P2: POST /api/projects/[id]/reviewer-request is limited per project
+  // (keySuffix = project id), 5/min by default.
+  "reviewer-request": 5,
 };
 
 const REDIS_TIMEOUT_MS = 500;
@@ -95,6 +99,11 @@ export function getRateLimitConfig(env: NodeJS.ProcessEnv = process.env): RateLi
       tasks: parsePositiveInt(env.RATE_LIMIT_TASKS_PER_MINUTE, RATE_LIMIT_DEFAULTS.tasks, 100_000),
       audit: parsePositiveInt(env.RATE_LIMIT_AUDIT_PER_MINUTE, RATE_LIMIT_DEFAULTS.audit, 100_000),
       auth: parsePositiveInt(env.RATE_LIMIT_AUTH_PER_MINUTE, RATE_LIMIT_DEFAULTS.auth, 100_000),
+      "reviewer-request": parsePositiveInt(
+        env.RATE_LIMIT_REVIEWER_REQUEST_PER_MINUTE,
+        RATE_LIMIT_DEFAULTS["reviewer-request"],
+        100_000,
+      ),
     },
   };
 }
@@ -324,6 +333,7 @@ export async function checkRateLimit(
   request: Request,
   bucket: RateLimitBucket,
   env: NodeJS.ProcessEnv = process.env,
+  keySuffix?: string,
 ): Promise<RateLimitResult> {
   const config = getRateLimitConfig(env);
   const limit = config.limits[bucket];
@@ -342,7 +352,9 @@ export async function checkRateLimit(
   }
 
   const ip = getClientIp(request, env);
-  const key = `${bucket}:${ip}`;
+  // Phase P2: callers may key a bucket by something other than the client IP
+  // (reviewer requests are limited per project id).
+  const key = `${bucket}:${keySuffix ?? ip}`;
 
   if (config.store === "redis") {
     const redisUrl = env.REDIS_URL?.trim();

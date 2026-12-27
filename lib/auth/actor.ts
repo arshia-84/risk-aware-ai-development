@@ -27,6 +27,8 @@ export const ACTOR_HEADERS = {
   role: "x-actor-role",
   id: "x-actor-id",
   name: "x-actor-name",
+  // Phase P2: dev-only claimed username (session actors carry the real one).
+  username: "x-actor-username",
 } as const;
 
 export interface Actor {
@@ -36,6 +38,8 @@ export interface Actor {
   name?: string;
   /** Role from the session (or claimed, in dev impersonation). Re-checked when a DB is reachable. */
   role: Role;
+  /** Phase P2: unique handle when known (session token / dev header); lets review requests be addressed by `@username`. */
+  username?: string | null;
   source: "session" | "dev-impersonation";
 }
 
@@ -104,6 +108,7 @@ export async function resolveActor(
         id: session.id,
         email: session.email,
         ...(session.name ? { name: session.name } : {}),
+        ...(session.username ? { username: session.username } : {}),
         role: session.role,
         source: "session",
       },
@@ -162,6 +167,10 @@ function resolveDevImpersonation(request: Request): ActorResolution {
   }
 
   const name = rawName ? rawName.slice(0, 120) : undefined;
+  // Phase P2 (dev impersonation only): an optional claimed username, normalized
+  // like signup handles. Ignored unless it looks like a username.
+  const rawUsername = (headers.get(ACTOR_HEADERS.username) ?? "").trim().toLowerCase();
+  const username = /^[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$/.test(rawUsername) ? rawUsername : undefined;
 
   return {
     ok: true,
@@ -169,6 +178,7 @@ function resolveDevImpersonation(request: Request): ActorResolution {
       id: rawId && ID_PATTERN.test(rawId) ? rawId : stableActorId(email),
       email,
       ...(name ? { name } : {}),
+      ...(username ? { username } : {}),
       role,
       source: "dev-impersonation",
     },

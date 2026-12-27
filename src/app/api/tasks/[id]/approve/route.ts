@@ -14,7 +14,8 @@ import { NextResponse } from "next/server";
 import { resolveActor } from "@lib/auth/actor";
 import { approveTask } from "@lib/governance/approvalService";
 import { approvalRequestBodySchema, formatIssues, parseJsonBody } from "@lib/governance/requestSchema";
-import { getGovernanceRuntime } from "@lib/governance/runtime";
+import { getGovernanceRuntime, resolveReviewerRequestRepository } from "@lib/governance/runtime";
+import { findDesignatedReviewer } from "@lib/governance/reviewerRequests";
 import { internalErrorResponse, jsonError } from "@lib/security/http";
 import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLimit";
 import { z } from "zod";
@@ -68,7 +69,15 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         rationale: parsed.data.rationale,
         selectedMitigations: parsed.data.selectedMitigations,
       },
-      { tasks: runtime.tasks, ledger: runtime.ledger, sideEffects: runtime.sideEffects },
+      {
+        tasks: runtime.tasks,
+        ledger: runtime.ledger,
+        sideEffects: runtime.sideEffects,
+        // Phase P2: HIGH-risk tasks in a project with an ACCEPTED reviewer
+        // request may only be decided by that designated reviewer (or admin).
+        findDesignatedReviewer: (projectId) =>
+          findDesignatedReviewer(resolveReviewerRequestRepository(runtime), projectId),
+      },
     );
   } catch (error) {
     return internalErrorResponse(`POST /api/tasks/${id}/approve`, error);

@@ -16,10 +16,15 @@ import { auth } from "@lib/auth/nextauth";
 import { canApproveTasks } from "@lib/auth/rbac";
 import { buildAuditReport } from "@lib/governance/auditReport";
 import { matchesOwner, serializeProject, type ProjectTaskView } from "@lib/governance/projects";
-import { getGovernanceRuntime, resolveProjectRepository } from "@lib/governance/runtime";
+import {
+  findDesignatedReviewer,
+  latestRequestForProject,
+} from "@lib/governance/reviewerRequests";
+import { getGovernanceRuntime, resolveProjectRepository, resolveReviewerRequestRepository } from "@lib/governance/runtime";
 import { AnalyzeProjectButton } from "@/components/dashboard/AnalyzeProjectButton";
 import { DeleteProjectButton } from "@/components/dashboard/DeleteProjectButton";
 import { ProjectApprovalControls } from "@/components/dashboard/ProjectApprovalControls";
+import { ReviewerRequestSection } from "@/components/dashboard/ReviewerRequestSection";
 import { ProjectAuditDrawer } from "@/components/dashboard/ProjectAuditDrawer";
 import { AnalysisStatusPill, RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
 import { HandoffPromptSection } from "@/components/handoff/HandoffPromptSection";
@@ -187,6 +192,26 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   );
   const canExportAudit = canDecide || isOwner;
 
+  // Phase P2: reviewer-request state for this project. When an ACCEPTED
+  // request exists, only the designated reviewer (or an admin) may decide
+  // HIGH-risk tasks — MEDIUM tasks keep the plain role gate.
+  const reviewerRepository = resolveReviewerRequestRepository(runtime);
+  const latestReviewRequest = await latestRequestForProject(reviewerRepository, record.id).catch(() => null);
+  const designatedReviewer = await findDesignatedReviewer(reviewerRepository, record.id).catch(() => null);
+  const currentUsername = user.username ?? null;
+  const isDesignatedReviewer =
+    Boolean(designatedReviewer) &&
+    (designatedReviewer!.reviewerId === user.id ||
+      (Boolean(currentUsername) &&
+        designatedReviewer!.reviewerUsername.trim().toLowerCase() === currentUsername!.trim().toLowerCase()) ||
+      (Boolean(designatedReviewer!.reviewerEmail) &&
+        designatedReviewer!.reviewerEmail!.trim().toLowerCase() === (user.email ?? "").trim().toLowerCase()));
+  function canDecideForRisk(riskLevel: RiskLevel): boolean {
+    if (!canDecide) return false;
+    if (riskLevel !== "HIGH" || !designatedReviewer) return true;
+    return user.role === "admin" || isDesignatedReviewer;
+  }
+
   return (
     <main className="relative mx-auto max-w-5xl space-y-6 px-4 py-10 sm:px-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -261,13 +286,37 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
             <TaskCard
               key={task.id}
               task={task}
-              canDecide={canDecide}
+              canDecide={canDecideForRisk(task.riskLevel)}
               actorEmail={user.email ?? ""}
               actorRole={user.role}
             />
           ))
         )}
       </section>
+
+      <ReviewerRequestSection
+        projectId={project.id}
+        latestRequest={
+          latestReviewRequest
+            ? {
+                id: latestReviewRequest.id,
+                projectId: latestReviewRequest.projectId,
+                projectName: latestReviewRequest.projectName,
+                requesterId: latestReviewRequest.requesterId,
+                requesterUsername: latestReviewRequest.requesterUsername,
+                reviewerId: latestReviewRequest.reviewerId,
+                reviewerUsername: latestReviewRequest.reviewerUsername,
+                message: latestReviewRequest.message,
+                status: latestReviewRequest.status,
+                createdAt: latestReviewRequest.createdAt,
+                respondedAt: latestReviewRequest.respondedAt,
+              }
+            : null
+        }
+        canSelfReview={user.role === "security_reviewer" || user.role === "admin"}
+        currentUsername={currentUsername}
+        isRequester={isOwner}
+      />
 
       <section aria-label="Audit chain" className="rounded-xl border border-slate-800 bg-[#0b111c] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">

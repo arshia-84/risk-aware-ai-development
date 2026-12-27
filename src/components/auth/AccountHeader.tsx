@@ -2,7 +2,7 @@
 
 // Account bar (Phase 6): signed-in email + role + Log out, or Sign in / Create account.
 // Hidden on the sign-in and sign-up pages themselves.
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -17,6 +17,30 @@ const ROLE_LABEL: Record<string, string> = {
 export function AccountHeader() {
   const { data: session, status } = useSession();
   const pathname = usePathname();
+  // Phase P2: inbox badge = pending asks addressed to me + unread
+  // accept/reject responses to my asks. Refetched on navigation so acting on
+  // a request (or opening the inbox, which marks notifications read) clears it.
+  const [badgeCount, setBadgeCount] = useState(0);
+  const signedIn = Boolean(session?.user);
+  useEffect(() => {
+    if (!signedIn) {
+      setBadgeCount(0);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/reviewer-requests?status=pending", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return (await response.json()) as { badgeCount?: number; pendingCount?: number };
+      })
+      .then((payload) => {
+        if (!cancelled && payload) setBadgeCount(payload.badgeCount ?? payload.pendingCount ?? 0);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn, pathname]);
 
   if (pathname === "/login" || pathname === "/signup") return null;
   if (status === "loading") return null;
@@ -45,6 +69,21 @@ export function AccountHeader() {
       </Link>
       <Link href="/dashboard/new" className="text-xs font-medium text-slate-300 transition hover:text-white">
         New analysis
+      </Link>
+      <Link
+        href="/dashboard/inbox"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 transition hover:text-white"
+        aria-label={badgeCount > 0 ? `Inbox, ${badgeCount} unread` : "Inbox"}
+      >
+        Inbox
+        {badgeCount > 0 && (
+          <span
+            data-testid="inbox-badge"
+            className="inline-flex min-w-5 items-center justify-center rounded-full bg-cyan-500 px-1 py-0.5 text-[10px] font-bold text-slate-950"
+          >
+            {badgeCount}
+          </span>
+        )}
       </Link>
       <Link href="/" className="text-xs font-medium text-slate-300 transition hover:text-white">
         Workspace

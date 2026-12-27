@@ -46,6 +46,8 @@ interface PrismaUserRow {
   email?: unknown;
   name?: unknown;
   role?: unknown;
+  /** Phase P2: persisted unique handle (absent on pre-P2 fakes/rows). */
+  username?: unknown;
 }
 
 const RISK_LEVELS: readonly RiskLevel[] = ["LOW", "MEDIUM", "HIGH"];
@@ -183,6 +185,7 @@ export function createPrismaTaskRepository(
         email: row.email,
         role,
         ...(typeof row.name === "string" && row.name ? { name: row.name } : {}),
+        ...(typeof row.username === "string" && row.username ? { username: row.username.toLowerCase() } : {}),
       };
     },
 

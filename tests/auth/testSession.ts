@@ -14,8 +14,14 @@ export const SESSION_EMAILS: Record<Role, string> = {
   admin: "admin@example.com",
 };
 
-export function signedInAs(role: Role, email: string = SESSION_EMAILS[role]): void {
-  vi.mocked(readSessionActor).mockResolvedValue({ id: `user_${role}`, email, role });
+export const SESSION_USERNAMES: Record<Role, string> = {
+  developer: "developer",
+  security_reviewer: "reviewer",
+  admin: "admin",
+};
+
+export function signedInAs(role: Role, email: string = SESSION_EMAILS[role], username: string = SESSION_USERNAMES[role]): void {
+  vi.mocked(readSessionActor).mockResolvedValue({ id: `user_${role}`, email, role, username });
 }
 
 export function signedOut(): void {
@@ -27,8 +33,8 @@ export function signedOut(): void {
  * (empty) header object to pass to the request. Identity is carried by the
  * session cookie in production, so no identity headers are sent.
  */
-export function sessionHeaders(role: Role | null, email?: string): Record<string, string> {
-  if (role) signedInAs(role, email);
+export function sessionHeaders(role: Role | null, email?: string, username?: string): Record<string, string> {
+  if (role) signedInAs(role, email, username);
   else signedOut();
   return {};
 }

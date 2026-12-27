@@ -26,6 +26,7 @@ export const MAX_MITIGATIONS = 32;
 export type ApprovalErrorCode =
   | "ACTOR_UNKNOWN"
   | "FORBIDDEN"
+  | "NOT_DESIGNATED_REVIEWER"
   | "TASK_NOT_FOUND"
   | "TASK_NOT_GATED"
   | "MITIGATION_REQUIRED"
@@ -51,9 +52,22 @@ export interface SideEffectReport {
 
 export type DecisionSideEffects = (input: { entry: AuditEntry; task: GovernanceTask }) => Promise<SideEffectReport>;
 
+/** Phase P2: an ACCEPTED review request's designated approver for a project. */
+export interface DesignatedReviewer {
+  reviewerId: string | null;
+  reviewerUsername: string;
+  reviewerEmail?: string | null;
+}
+
 export interface ApprovalDeps {
   tasks: GovernanceTaskRepository;
   ledger: AuditLedgerStore;
+  /**
+   * Phase P2: when a project has an ACCEPTED review request, only that
+   * reviewer (or an admin) may decide on its HIGH-risk tasks. Routes wire
+   * this to the reviewer-request repository; absent = existing RBAC only.
+   */
+  findDesignatedReviewer?: (projectId: string) => Promise<DesignatedReviewer | null>;
   /** Optional post-decision integration (BullMQ enqueue / trusted state write). */
   sideEffects?: DecisionSideEffects;
   now?: () => Date;
@@ -179,6 +193,32 @@ export async function recordDecision(input: ApprovalInput, deps: ApprovalDeps): 
   }
   if (task.riskLevel === "LOW") {
     return failure(409, "TASK_NOT_GATED", "LOW-risk tasks are never gated and do not require an approval decision.");
+  }
+
+  // Phase P2: a project with an ACCEPTED reviewer request has ONE designated
+  // approver for HIGH-risk tasks. Admins always bypass; the designated
+  // reviewer matches by user id, username, or email. Without an accepted
+  // request the RBAC check above is the whole gate (unchanged behaviour).
+  if (task.riskLevel === "HIGH" && task.projectId && deps.findDesignatedReviewer && resolved.role !== "admin") {
+    const designated = await deps.findDesignatedReviewer(task.projectId).catch(() => null);
+    if (designated) {
+      const matchesId = Boolean(designated.reviewerId) && designated.reviewerId === resolved.id;
+      const matchesUsername =
+        Boolean(designated.reviewerUsername) &&
+        Boolean(resolved.username) &&
+        designated.reviewerUsername.trim().toLowerCase() === String(resolved.username).trim().toLowerCase();
+      const matchesEmail =
+        Boolean(designated.reviewerEmail) &&
+        designated.reviewerEmail!.trim().toLowerCase() === resolved.email.trim().toLowerCase();
+      if (!matchesId && !matchesUsername && !matchesEmail) {
+        return failure(
+          403,
+          "NOT_DESIGNATED_REVIEWER",
+          `Only the designated security reviewer (@${designated.reviewerUsername}) or an admin may approve HIGH-risk tasks in this project.`,
+          { designatedReviewerUsername: designated.reviewerUsername, role: resolved.role },
+        );
+      }
+    }
   }
 
   const mitigations = validateMitigations(task, input.selectedMitigations ?? [], {

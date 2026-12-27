@@ -8,6 +8,8 @@ export interface AuthorizedUser {
   id: string;
   email: string;
   name?: string;
+  /** Phase P2: unique handle (`User.username`), so sessions know who can be addressed in review requests. */
+  username?: string | null;
   role: PublicAccount["role"];
 }
 
@@ -33,6 +35,7 @@ export async function authorizeCredentials(
       id: account.id,
       email: account.email,
       ...(account.name ? { name: account.name } : {}),
+      username: account.username ?? null,
       role: account.role,
     };
   } catch (error) {

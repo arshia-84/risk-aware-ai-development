@@ -73,12 +73,16 @@ export const authConfig = {
       if (user) {
         token.uid = user.id;
         token.role = isRole(user.role) ? user.role : "developer";
+        // Phase P2: carry the unique username so server code can address
+        // review requests to `@username` without a database lookup.
+        token.username = typeof user.username === "string" && user.username ? user.username : null;
       }
       return token;
     },
     session({ session, token }) {
       session.user.id = typeof token.uid === "string" ? token.uid : "";
       session.user.role = isRole(token.role) ? token.role : "developer";
+      session.user.username = typeof token.username === "string" && token.username ? token.username : null;
       return session;
     },
   },

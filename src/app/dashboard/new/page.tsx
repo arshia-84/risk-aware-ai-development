@@ -123,7 +123,10 @@ export default async function NewAnalysisPage() {
       )}
 
       <section className="rounded-xl border border-slate-800 bg-[#0b111c] p-5">
-        <NewAnalysisForm />
+        <NewAnalysisForm
+          canSelfReview={user.role === "security_reviewer" || user.role === "admin"}
+          currentUsername={user.username ?? null}
+        />
       </section>
     </main>
   );

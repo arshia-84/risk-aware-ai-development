@@ -8,8 +8,9 @@
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Rocket, Sparkles } from "lucide-react";
-import { analyzeProjectStream } from "@/lib/clientApi";
+import { analyzeProjectStream, createReviewerRequestApi } from "@/lib/clientApi";
 import type { PipelineStage } from "@lib/risk/types";
+import { SecurityReviewerFields, type ReviewerChoice } from "./SecurityReviewerFields";
 
 const PROMPT_PRESETS: ReadonlyArray<{ label: string; prompt: string }> = [
   {
@@ -32,9 +33,15 @@ const PROMPT_PRESETS: ReadonlyArray<{ label: string; prompt: string }> = [
 export function NewAnalysisForm({
   fetcher,
   onAnalyzed,
+  canSelfReview = false,
+  currentUsername = null,
 }: {
   fetcher?: typeof fetch;
   onAnalyzed?: (projectId: string) => void;
+  /** Phase P2: reviewer/admin accounts may pick "I will handle approvals myself". */
+  canSelfReview?: boolean;
+  /** Phase P2: signed-in user's own `@username` (used for the self option). */
+  currentUsername?: string | null;
 }) {
   const router = useRouter();
   const [projectName, setProjectName] = useState("");
@@ -42,6 +49,11 @@ export function NewAnalysisForm({
   const [stages, setStages] = useState<PipelineStage[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Phase P2: untouched = no request now (can be sent later from the project
+  // page). Picking "Request another reviewer" makes the username required.
+  const [reviewerChoice, setReviewerChoice] = useState<ReviewerChoice>("later");
+  const [reviewerUsername, setReviewerUsername] = useState("");
+  const [reviewerMessage, setReviewerMessage] = useState("");
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -49,6 +61,22 @@ export function NewAnalysisForm({
     const trimmed = prompt.trim();
     if (trimmed.length < 8) {
       setError("Describe the project in at least 8 characters so it can be decomposed into tasks.");
+      return;
+    }
+    // Phase P2: "Request another reviewer" requires the reviewer's username —
+    // checked before anything is analyzed/saved.
+    const targetReviewer =
+      reviewerChoice === "request"
+        ? reviewerUsername.trim().replace(/^@/, "")
+        : reviewerChoice === "self"
+          ? (currentUsername ?? "").trim().replace(/^@/, "")
+          : "";
+    if (reviewerChoice === "request" && !targetReviewer) {
+      setError("Enter the security reviewer's username, or choose a different option.");
+      return;
+    }
+    if (reviewerChoice === "self" && !targetReviewer) {
+      setError("Your account has no username, so you cannot self-designate. Request another reviewer instead.");
       return;
     }
     setBusy(true);
@@ -64,6 +92,29 @@ export function NewAnalysisForm({
       );
       const projectId = result.projectId;
       if (!projectId) throw new Error("Analysis finished without a project id — the result was not saved.");
+      // Phase P2: the project now exists, so the reviewer ask can be sent.
+      // A failed ask never loses the saved project — surface it and stay, so
+      // the user can retry the request from the project page.
+      if (targetReviewer) {
+        try {
+          await createReviewerRequestApi(
+            projectId,
+            {
+              reviewerUsername: targetReviewer,
+              ...(reviewerChoice === "request" && reviewerMessage.trim() ? { message: reviewerMessage.trim() } : {}),
+            },
+            { fetcher },
+          );
+        } catch (err) {
+          setError(
+            `Project analyzed and saved, but the reviewer request could not be sent: ${
+              err instanceof Error ? err.message : "unknown error"
+            } You can send it again from the project page.`,
+          );
+          setBusy(false);
+          return;
+        }
+      }
       if (onAnalyzed) onAnalyzed(projectId);
       else router.push(`/dashboard/projects/${encodeURIComponent(projectId)}`);
     } catch (err) {
@@ -114,6 +165,18 @@ export function NewAnalysisForm({
           The risk engine decomposes this into tasks, scores each one, and saves the result as your project.
         </p>
       </div>
+
+      <SecurityReviewerFields
+        idPrefix="new-analysis-reviewer"
+        choice={reviewerChoice}
+        onChoiceChange={setReviewerChoice}
+        username={reviewerUsername}
+        onUsernameChange={setReviewerUsername}
+        message={reviewerMessage}
+        onMessageChange={setReviewerMessage}
+        canSelfReview={canSelfReview}
+        currentUsername={currentUsername}
+      />
 
       {stages.length > 0 && (
         <ol aria-label="Analysis stages" className="space-y-1 rounded-lg border border-slate-800 bg-[#0b111c] p-3">

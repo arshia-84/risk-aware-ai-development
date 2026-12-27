@@ -43,6 +43,13 @@ import {
 import { createPrismaTaskRepository } from "./prismaTasks";
 import { createDevelopmentSideEffects } from "./sideEffects";
 import { DemoTaskRepository, type GovernanceTaskRepository } from "./tasks";
+import {
+  createLocalReviewerRequestRepository,
+  createPrismaReviewerRequestRepository,
+  getLocalReviewerRequestRepository,
+  type ReviewerPrismaLikeClient,
+  type ReviewerRequestRepository,
+} from "./reviewerRequests";
 
 export type PersistenceMode = "prisma" | "local-file" | "local-memory";
 
@@ -53,6 +60,8 @@ export interface GovernanceRuntime {
   mode: PersistenceMode;
   /** Phase 7 project store; optional for injected test doubles. */
   projects?: GovernanceProjectRepository;
+  /** Phase P2: security-reviewer request store; optional for injected test doubles. */
+  reviewerRequests?: ReviewerRequestRepository;
   info(): GovernanceRuntimeInfo;
 }
 
@@ -76,6 +85,38 @@ export function resolveProjectRepository(
     }
   }
   return createLocalProjectRepository({ env });
+}
+
+/**
+ * Returns the runtime's reviewer-request repository, deriving one for
+ * runtimes built without one (test doubles): Prisma runtimes expose their
+ * client on `tasks.prismaClient`; everything else gets the shared local
+ * repository backed by the runtime's project store.
+ */
+export function resolveReviewerRequestRepository(
+  runtime: GovernanceRuntime,
+  env: NodeJS.ProcessEnv = process.env,
+): ReviewerRequestRepository {
+  if (runtime.reviewerRequests) return runtime.reviewerRequests;
+  if (runtime.mode === "prisma") {
+    const client = (runtime.tasks as unknown as { prismaClient?: PrismaLikeClient }).prismaClient;
+    if (client) {
+      return createPrismaReviewerRequestRepository(client as unknown as ReviewerPrismaLikeClient);
+    }
+  }
+  const projects = resolveProjectRepository(runtime, env);
+  return getLocalReviewerRequestRepository({
+    findProject: async (projectId) => {
+      const record = await projects.getById(projectId).catch(() => null);
+      if (!record) return null;
+      return {
+        id: record.id,
+        name: record.name,
+        ownerId: record.ownerId,
+        ...(record.ownerEmail ? { ownerEmail: record.ownerEmail } : {}),
+      };
+    },
+  });
 }
 
 export interface GovernanceRuntimeInfo {
@@ -126,12 +167,25 @@ export function createLocalGovernanceRuntime(env: NodeJS.ProcessEnv = process.en
   // Phase 7: hydrate analyzed tasks from disk so a restart keeps them.
   loadAnalyzedTasksFromDisk(env);
 
+  const projects = createLocalProjectRepository({ env });
   return {
     tasks: new DemoTaskRepository(env),
     ledger,
     sideEffects: createDevelopmentSideEffects({ env }),
     mode,
-    projects: createLocalProjectRepository({ env }),
+    projects,
+    reviewerRequests: createLocalReviewerRequestRepository({
+      findProject: async (projectId) => {
+        const record = await projects.getById(projectId).catch(() => null);
+        if (!record) return null;
+        return {
+          id: record.id,
+          name: record.name,
+          ownerId: record.ownerId,
+          ...(record.ownerEmail ? { ownerEmail: record.ownerEmail } : {}),
+        };
+      },
+    }),
     info: () => ({ mode, ledger: ledger.info, taskSource: "demo-catalog", note: noteForMode(mode) }),
   };
 }
@@ -181,6 +235,9 @@ async function createPrismaRuntime(env: NodeJS.ProcessEnv): Promise<GovernanceRu
       fallback: createLocalProjectRepository({ env }),
       env,
     }),
+    reviewerRequests: createPrismaReviewerRequestRepository(
+      connected as unknown as ReviewerPrismaLikeClient,
+    ),
     info: () => ({ mode: "prisma", ledger: ledger.info, taskSource: "database", note: noteForMode("prisma") }),
   };
 }

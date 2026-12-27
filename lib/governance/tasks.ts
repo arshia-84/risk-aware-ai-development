@@ -59,6 +59,8 @@ export interface ResolvedActor {
   email: string;
   role: Role;
   name?: string;
+  /** Phase P2: persisted unique handle when the store carries one. */
+  username?: string | null;
 }
 
 export type DecisionTaskStatus = "APPROVED" | "REJECTED";
@@ -100,7 +102,13 @@ export class DemoTaskRepository implements GovernanceTaskRepository {
 
   async resolveActor(actor: Actor): Promise<ResolvedActor | null> {
     // No user table is reachable: trust the (non-production) header identity.
-    return { id: actor.id, email: actor.email, role: actor.role, ...(actor.name ? { name: actor.name } : {}) };
+    return {
+      id: actor.id,
+      email: actor.email,
+      role: actor.role,
+      ...(actor.name ? { name: actor.name } : {}),
+      ...(actor.username ? { username: actor.username } : {}),
+    };
   }
 
   async setTaskStatus(taskId: string, status: DecisionTaskStatus): Promise<boolean> {

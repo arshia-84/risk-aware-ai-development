@@ -79,7 +79,8 @@ describe("login: authenticate", () => {
     await createAccount({ email: "sess@example.com", username: "sess", password: PASSWORD, name: "Sess" }, repo);
 
     const user = await authorizeCredentials({ email: "sess@example.com", password: PASSWORD }, repo);
-    expect(user).toEqual({ id: expect.any(String), email: "sess@example.com", name: "Sess", role: "developer" });
+    // Phase P2: the authorized user also carries the unique username into the session.
+    expect(user).toEqual({ id: expect.any(String), email: "sess@example.com", username: "sess", name: "Sess", role: "developer" });
 
     expect(await authorizeCredentials({ email: "sess@example.com", password: PASSWORD }, null)).toBeNull();
     expect(await authorizeCredentials({ email: "x" }, repo)).toBeNull();

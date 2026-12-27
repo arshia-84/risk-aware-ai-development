@@ -74,6 +74,27 @@ enum AnalysisStatus {
   FAILED
 }
 
+// Phase P2: security-reviewer request workflow. A developer (the requester)
+// asks a specific security reviewer/admin (addressed by `reviewerUsername`)
+// to become the designated approver for a project. `PENDING` until that person
+// accepts/rejects it in their inbox; the requester may cancel while pending.
+enum ReviewRequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  CANCELLED
+}
+
+// Phase P2: lightweight inbox notifications derived from review-request
+// events (request received / accepted / rejected / cancelled). The nav badge
+// counts unread rows for the signed-in user.
+enum NotificationKind {
+  REVIEW_REQUEST_RECEIVED
+  REVIEW_REQUEST_ACCEPTED
+  REVIEW_REQUEST_REJECTED
+  REVIEW_REQUEST_CANCELLED
+}
+
 // Phase 6: account model for Auth.js (Credentials provider, JWT sessions).
 // `passwordHash` is a bcrypt hash and is nullable so rows created before Phase 6
 // (and future OAuth-only accounts) remain valid; the Credentials provider rejects
@@ -94,6 +115,10 @@ model User {
 
   projects  Project[]          @relation("ProjectOwner")
   approvals ApprovalAuditLog[] @relation("Approver")
+  // Phase P2: review requests this user sent / was designated to decide.
+  reviewRequestsSent     ReviewRequest[] @relation("ReviewRequestRequester")
+  reviewRequestsReceived ReviewRequest[] @relation("ReviewRequestReviewer")
+  notifications          Notification[]
 }
 
 // Phase 7: a Project is one analyzed requirement owned by exactly one user.
@@ -110,6 +135,8 @@ model Project {
   owner       User     @relation("ProjectOwner", fields: [ownerId], references: [id])
   components  TaskComponent[]
   auditLogs   ApprovalAuditLog[]
+  // Phase P2: reviewer requests for this project (at most one ACCEPTED at a time).
+  reviewRequests ReviewRequest[]
   // Phase P1: analysis lifecycle. `analyzedAt` is the single source of truth
   // for "when was this analyzed"; the analyze endpoint refuses to re-analyze an
   // ANALYZED project (409 ALREADY_ANALYZED) unless an admin forces it.
@@ -181,4 +208,50 @@ model ApprovalAuditLog {
   @@index([taskId])
   @@index([projectId])
   @@index([actorUserId])
+}
+
+// Phase P2: a request from a project owner to a named security reviewer.
+// Addressed by `reviewerUsername` (users are looked up by their unique
+// handle); `reviewerId` stays null until that person accepts/rejects, when it
+// is stamped with their user id. On ACCEPTED the reviewer becomes the
+// designated approver for HIGH-risk tasks in this project.
+model ReviewRequest {
+  id               String              @id @default(cuid())
+  projectId        String
+  project          Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  requesterId      String
+  requester        User                @relation("ReviewRequestRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  reviewerId       String?
+  reviewer         User?               @relation("ReviewRequestReviewer", fields: [reviewerId], references: [id], onDelete: Cascade)
+  reviewerUsername String
+  message          String?
+  status           ReviewRequestStatus @default(PENDING)
+  notifications    Notification[]
+  createdAt        DateTime            @default(now())
+  respondedAt      DateTime?
+
+  @@index([projectId])
+  @@index([requesterId])
+  @@index([reviewerId])
+  @@index([reviewerUsername])
+  @@index([status])
+}
+
+// Phase P2: one lightweight notification row per review-request event,
+// addressed to exactly one user (the reviewer on a new/cancelled request, the
+// requester on an accept/reject). `readAt` drives the AccountHeader badge.
+model Notification {
+  id              String           @id @default(cuid())
+  userId          String
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind            NotificationKind
+  reviewRequestId String?
+  reviewRequest   ReviewRequest?   @relation(fields: [reviewRequestId], references: [id], onDelete: Cascade)
+  title           String
+  body            String?
+  readAt          DateTime?
+  createdAt       DateTime         @default(now())
+
+  @@index([userId])
+  @@index([userId, readAt])
 }

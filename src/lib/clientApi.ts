@@ -340,3 +340,92 @@ export async function fetchHandoffPromptApi(taskId: string, options: { fetcher?:
   }
   return payload as unknown as HandoffPromptResponse;
 }
+
+// ---------------------------------------------------------------------------
+// Phase P2: security-reviewer requests
+// ---------------------------------------------------------------------------
+
+export interface ReviewRequestClient {
+  id: string;
+  projectId: string;
+  projectName: string | null;
+  requesterId: string;
+  requesterUsername: string | null;
+  reviewerId: string | null;
+  reviewerUsername: string;
+  message: string | null;
+  status: "PENDING" | "ACCEPTED" | "REJECTED" | "CANCELLED";
+  createdAt: string;
+  respondedAt: string | null;
+}
+
+/** POST /api/projects/[id]/reviewer-request — send (or self-designate) a reviewer ask. */
+export async function createReviewerRequestApi(
+  projectId: string,
+  input: { reviewerUsername: string; message?: string },
+  options: { fetcher?: typeof fetch } = {},
+): Promise<ReviewRequestClient> {
+  const fetcher = options.fetcher ?? globalThis.fetch;
+  const response = await fetcher(`/api/projects/${encodeURIComponent(projectId)}/reviewer-request`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const payload = (await readJsonSafe(response)) as { request?: ReviewRequestClient; error?: string; code?: string } | null;
+  if (!response.ok || !payload?.request) {
+    throw new ApiClientError(
+      payload?.error ?? `Could not send the reviewer request (HTTP ${response.status})`,
+      response.status,
+      payload?.code,
+      payload as Record<string, unknown> | null,
+    );
+  }
+  return payload.request;
+}
+
+/** GET /api/reviewer-requests?status=pending — inbox rows + badge counts for the caller. */
+export async function fetchReviewerRequestsApi(
+  options: { status?: string; box?: "inbox" | "sent"; fetcher?: typeof fetch } = {},
+): Promise<{ requests: ReviewRequestClient[]; pendingCount: number; badgeCount: number }> {
+  const fetcher = options.fetcher ?? globalThis.fetch;
+  const params = new URLSearchParams({
+    status: options.status ?? "pending",
+    ...(options.box ? { box: options.box } : {}),
+  });
+  const response = await fetcher(`/api/reviewer-requests?${params.toString()}`, { cache: "no-store" });
+  const payload = (await readJsonSafe(response)) as
+    | { requests?: ReviewRequestClient[]; pendingCount?: number; badgeCount?: number; error?: string; code?: string }
+    | null;
+  if (!response.ok || !payload) {
+    throw new ApiClientError(
+      payload?.error ?? `Could not load reviewer requests (HTTP ${response.status})`,
+      response.status,
+      payload?.code,
+      payload as Record<string, unknown> | null,
+    );
+  }
+  return { requests: payload.requests ?? [], pendingCount: payload.pendingCount ?? 0, badgeCount: payload.badgeCount ?? 0 };
+}
+
+/** POST /api/reviewer-requests/[id]/accept|reject|cancel. */
+export async function respondReviewerRequestApi(
+  requestId: string,
+  action: "accept" | "reject" | "cancel",
+  options: { fetcher?: typeof fetch } = {},
+): Promise<ReviewRequestClient> {
+  const fetcher = options.fetcher ?? globalThis.fetch;
+  const response = await fetcher(`/api/reviewer-requests/${encodeURIComponent(requestId)}/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+  });
+  const payload = (await readJsonSafe(response)) as { request?: ReviewRequestClient; error?: string; code?: string } | null;
+  if (!response.ok || !payload?.request) {
+    throw new ApiClientError(
+      payload?.error ?? `Could not ${action} the reviewer request (HTTP ${response.status})`,
+      response.status,
+      payload?.code,
+      payload as Record<string, unknown> | null,
+    );
+  }
+  return payload.request;
+}

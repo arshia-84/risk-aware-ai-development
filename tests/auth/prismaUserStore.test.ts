@@ -186,6 +186,8 @@ describe("login against the Prisma-backed repository (mocked PrismaClient)", () 
     ).resolves.toEqual({
       id: "user_seed_1",
       email: "reviewer@example.com",
+      // Phase P2: username rides along into the session/JWT.
+      username: "reviewer",
       name: "Security Reviewer",
       role: "security_reviewer",
     });
