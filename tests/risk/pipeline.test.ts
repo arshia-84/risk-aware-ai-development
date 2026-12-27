@@ -147,4 +147,48 @@ describe("runAnalysis — LLM path with mocked provider fetch (Gemini)", () => {
     const cosmetic = result.components.find((c) => c.title.includes("Cosmetic"));
     expect(cosmetic!.riskLevel).toBe("LOW");
   });
+
+  it("back-fills all-zero dimensions so the risk-breakdown bars are never empty", async () => {
+    // The LLM copies the schema example's `0` placeholders for an auth
+    // component. The policy engine pins it HIGH (80), and the pipeline must
+    // derive non-zero dimensions from that score so the bars render filled.
+    const llmPayload = {
+      components: [
+        {
+          title: "Authentication & Session Handling",
+          domain: "security",
+          affectedLayers: ["backend", "frontend"],
+          riskDimensions: {
+            dataSensitivity: 0,
+            authAuthzImpact: 0,
+            financialBillingExposure: 0,
+            infraSchemaMutation: 0,
+            externalApiBlastRadius: 0,
+          },
+          description: "JWT login and session refresh.",
+          whyRisky: "Auth touches every account.",
+          whatCouldGoWrong: "Token leakage or session hijacking.",
+          recommendedAction: "Review the full auth flow under a HIGH gate.",
+          acceptanceCriteria: ["Tokens expire and refresh correctly."],
+        },
+      ],
+    };
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ output_text: JSON.stringify(llmPayload) }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await runAnalysis("Add JWT authentication and session management");
+    const auth = result.components[0];
+    expect(auth.riskLevel).toBe("HIGH");
+    expect(auth.riskScore).toBeGreaterThanOrEqual(80);
+    // Every dimension is now non-zero → the "Risk breakdown" bars are filled.
+    expect(auth.riskDimensions.authAuthzImpact).toBeGreaterThanOrEqual(80);
+    for (const value of Object.values(auth.riskDimensions)) {
+      expect(value).toBeGreaterThan(0);
+    }
+  });
 });

@@ -66,6 +66,7 @@ const SYSTEM_PROMPT = `You are the requirement decomposition engine for a risk-a
 Given a natural-language prompt, decompose it into 1–12 atomic engineering components.
 For each component: provide title, domain, affectedLayers, riskDimensions (0–100 each), description (what this component is and does, in prose), whyRisky, whatCouldGoWrong, recommendedAction, and acceptanceCriteria (concrete, testable criteria a coding agent must satisfy).
 IMPORTANT: do NOT assign risk scores, tiers, or scores — scores are computed deterministically after you return.
+For riskDimensions, assign a realistic non-zero value (10–95) to EVERY one of the five dimensions based on the component's nature. Never return all zeros — those values render the risk-breakdown chart empty. Think about which dimension is most relevant to this component and score it highest (e.g. authentication → authAuthzImpact 80–95; payments → financialBillingExposure 80–95; database/schema → dataSensitivity/infraSchemaMutation high), then score the others relative to that.
 Respond with ONLY a single JSON object — the payload MUST be valid JSON — using exactly this schema:
 {
   "components": [
@@ -74,11 +75,11 @@ Respond with ONLY a single JSON object — the payload MUST be valid JSON — us
       "domain": "string",
       "affectedLayers": ["string"],
       "riskDimensions": {
-        "dataSensitivity": 0,
-        "authAuthzImpact": 0,
-        "financialBillingExposure": 0,
-        "infraSchemaMutation": 0,
-        "externalApiBlastRadius": 0
+        "dataSensitivity": 70,
+        "authAuthzImpact": 85,
+        "financialBillingExposure": 30,
+        "infraSchemaMutation": 45,
+        "externalApiBlastRadius": 40
       },
       "description": "string",
       "whyRisky": "string",

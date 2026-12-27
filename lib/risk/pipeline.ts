@@ -8,6 +8,7 @@
 
 import type { AnalyzedComponent, AnalysisResult, PipelineStage } from "./types";
 import { computeComponentScore, overallTier, computeOverallRiskScore } from "./scoring";
+import { normalizeRiskDimensions } from "./dimensions";
 import { applyPolicyOverrides } from "./policyEngine";
 import { decomposePrompt } from "./llm";
 
@@ -58,8 +59,15 @@ export async function runAnalysis(
       score,
     );
     const finalScore = policy.riskScore;
+    // Back-fill all-zero dimensions (an LLM that copied the schema example's
+    // `0` placeholders) from the final policy-adjusted score + domain, so the
+    // persisted "Risk breakdown" bars are never empty. Non-zero LLM
+    // dimensions are preserved unchanged (normalizeRiskDimensions is a no-op
+    // when the dimensions already carry real values).
+    const riskDimensions = normalizeRiskDimensions(c.riskDimensions, finalScore, { domain: c.domain }) ?? c.riskDimensions;
     const component: AnalyzedComponent = {
       ...c,
+      riskDimensions,
       riskScore: finalScore,
       riskLevel: policy.riskLevel,
       status: "PENDING",

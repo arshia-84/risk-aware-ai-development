@@ -8,7 +8,7 @@
 // dimensions goes through `parseRiskDimensions` so the Risk Breakdown chart can
 // never render empty bars because of a shape mismatch.
 
-import type { RiskDimensions } from "./types";
+import type { ComponentCategory, RiskDimensions } from "./types";
 
 /** The five dimension keys, in display order. */
 export const RISK_DIMENSION_KEYS = [
@@ -20,6 +20,41 @@ export const RISK_DIMENSION_KEYS = [
 ] as const;
 
 export type RiskDimensionKey = (typeof RISK_DIMENSION_KEYS)[number];
+
+/**
+ * Maps a component's category/domain to the dimension that should carry the
+ * full risk score when the LLM returned all-zero dimensions (used by
+ * `normalizeRiskDimensions`). Both maps cover the same domains — `category` is
+ * the persisted uppercase enum (`ComponentCategory`), `domain` is the LLM's
+ * lowercase free-text (kept on the local registry and in-memory records).
+ */
+const CATEGORY_PRIMARY_DIMENSION: Record<ComponentCategory, RiskDimensionKey> = {
+  SECURITY: "authAuthzImpact",
+  PAYMENTS: "financialBillingExposure",
+  DATA: "dataSensitivity",
+  API: "externalApiBlastRadius",
+  INFRASTRUCTURE: "infraSchemaMutation",
+  UI: "dataSensitivity",
+  CRUD: "infraSchemaMutation",
+  QUALITY: "infraSchemaMutation",
+  GENERAL: "authAuthzImpact",
+};
+
+const DOMAIN_PRIMARY_DIMENSION: Record<string, RiskDimensionKey> = {
+  security: "authAuthzImpact",
+  financial: "financialBillingExposure",
+  data: "dataSensitivity",
+  infrastructure: "infraSchemaMutation",
+  integration: "externalApiBlastRadius",
+  api: "externalApiBlastRadius",
+  frontend: "dataSensitivity",
+  crud: "infraSchemaMutation",
+  quality: "infraSchemaMutation",
+  general: "authAuthzImpact",
+};
+
+/** Secondary dimensions get this fraction of the score when back-filled. */
+const SECONDARY_DIMENSION_FACTOR = 0.5;
 
 function clampScore(value: unknown): number | null {
   const numeric = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
@@ -88,4 +123,72 @@ export function averageRiskDimensions(values: readonly (RiskDimensions | null | 
     average[key] = Math.round(total / usable.length);
   }
   return average;
+}
+
+/**
+ * True when every dimension is zero — the signature of an LLM that copied the
+ * schema example's `0` placeholders verbatim instead of scoring the component.
+ * The policy engine still pins the tier (so task cards show HIGH/MEDIUM), but
+ * these all-zero dimensions render as empty bars.
+ */
+export function isZeroRiskDimensions(dimensions: RiskDimensions | null | undefined): boolean {
+  if (!dimensions) return true;
+  return (
+    dimensions.dataSensitivity === 0 &&
+    dimensions.authAuthzImpact === 0 &&
+    dimensions.financialBillingExposure === 0 &&
+    dimensions.infraSchemaMutation === 0 &&
+    dimensions.externalApiBlastRadius === 0
+  );
+}
+
+function resolvePrimaryDimension(hint?: { category?: ComponentCategory | null; domain?: string | null } | null): RiskDimensionKey {
+  const category = hint?.category;
+  if (category && CATEGORY_PRIMARY_DIMENSION[category]) return CATEGORY_PRIMARY_DIMENSION[category];
+  const domain = hint?.domain?.trim().toLowerCase();
+  if (domain && DOMAIN_PRIMARY_DIMENSION[domain]) return DOMAIN_PRIMARY_DIMENSION[domain];
+  return "authAuthzImpact";
+}
+
+/**
+ * Ensures the five dimension bars never render empty (all 0%) when the
+ * component carries a real risk score.
+ *
+ * The LLM decomposition prompt's JSON example shows every dimension as `0`,
+ * and cheaper models (e.g. DeepSeek) copy those placeholders verbatim. The
+ * policy engine then pins the score/tier deterministically (auth → HIGH 80+,
+ * payments → HIGH, etc.) so the task card shows the correct risk level, but the
+ * raw dimensions stay at 0 and the "Risk breakdown" bars render empty.
+ *
+ * When the dimensions are null or all-zero AND a non-zero `fallbackScore` is
+ * available, this derives them from that score: the primary dimension for the
+ * component's category/domain carries the full score, the rest carry half —
+ * enough to fill every bar with a meaningful percentage that reflects the
+ * actual risk. Non-zero LLM dimensions are always preserved unchanged.
+ *
+ * Called both in the analysis pipeline (so good dimensions are persisted for
+ * new analyses) and at project-read time in `buildRecord` (so existing
+ * projects with all-zero stored dimensions display filled bars too).
+ */
+export function normalizeRiskDimensions(
+  dimensions: RiskDimensions | null | undefined,
+  fallbackScore: number,
+  hint?: { category?: ComponentCategory | null; domain?: string | null } | null,
+): RiskDimensions | null {
+  if (dimensions && !isZeroRiskDimensions(dimensions)) return dimensions;
+
+  const score = Math.min(100, Math.max(0, Math.round(fallbackScore)));
+  // A zero score leaves null dimensions alone (nothing to derive); the chart
+  // layer then renders its explicit "no dimensions" empty state.
+  if (score === 0) return dimensions ?? null;
+
+  const primary = resolvePrimaryDimension(hint);
+  const secondary = Math.round(score * SECONDARY_DIMENSION_FACTOR);
+  return {
+    dataSensitivity: primary === "dataSensitivity" ? score : secondary,
+    authAuthzImpact: primary === "authAuthzImpact" ? score : secondary,
+    financialBillingExposure: primary === "financialBillingExposure" ? score : secondary,
+    infraSchemaMutation: primary === "infraSchemaMutation" ? score : secondary,
+    externalApiBlastRadius: primary === "externalApiBlastRadius" ? score : secondary,
+  };
 }
