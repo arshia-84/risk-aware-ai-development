@@ -6,7 +6,7 @@
 // (Cloudflare Workers compatibility).
 
 import fs from "node:fs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@prisma/adapter-neon", () => ({
   PrismaNeon: vi.fn(function (this: { config?: unknown }, config: unknown) {
@@ -232,5 +232,61 @@ describe("disconnectPrismaClient", () => {
 
   it("is a no-op for a connection string with no cached client", async () => {
     await expect(disconnectPrismaClient(uniqueUrl("unknown"))).resolves.toBeUndefined();
+  });
+});
+
+// The Cloudflare Worker entry (`cloudflare/worker.ts`) statically imports the
+// Query Compiler `.wasm` so wrangler pre-compiles it at deploy time, and hands
+// the resulting module to this factory through a global. workerd cannot compile
+// Wasm from bytes at request time — doing so is what broke production signup
+// with "Wasm code generation disallowed by embedder".
+describe("Query Compiler WASM injection from the Cloudflare Worker entry", () => {
+  /** A minimal valid Wasm module (8-byte empty module). */
+  const emptyModule = (): WebAssembly.Module => new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+
+  function compilerWasmLoader(): () => Promise<unknown> {
+    createPrismaClient(uniqueUrl("injection"));
+    const [options] = clientSpy.mock.calls.at(-1) as unknown as [
+      {
+        __internal: {
+          configOverride: (config: Record<string, unknown>) => Record<string, unknown>;
+        };
+      },
+    ];
+    const config = options.__internal.configOverride({}) as {
+      compilerWasm: { getQueryCompilerWasmModule: () => Promise<unknown> };
+    };
+    return config.compilerWasm.getQueryCompilerWasmModule;
+  }
+
+  afterEach(() => {
+    delete (globalThis as { __PRISMA_QUERY_COMPILER_WASM__?: WebAssembly.Module })
+      .__PRISMA_QUERY_COMPILER_WASM__;
+    vi.unstubAllGlobals();
+  });
+
+  it("returns the pre-compiled module injected by the Worker entry, unchanged", async () => {
+    const precompiled = emptyModule();
+    globalThis.__PRISMA_QUERY_COMPILER_WASM__ = precompiled;
+
+    await expect(compilerWasmLoader()()).resolves.toBe(precompiled);
+  });
+
+  it("prefers the injected module over compiling the embedded base64 copy", async () => {
+    const precompiled = emptyModule();
+    globalThis.__PRISMA_QUERY_COMPILER_WASM__ = precompiled;
+
+    // The mocked base64 module is also a valid (empty) module, so identity is
+    // the only way to tell the two paths apart — and it must be the injected one.
+    const compiled = await compilerWasmLoader()();
+    expect(compiled).toBe(precompiled);
+    expect(compiled).toBeInstanceOf(WebAssembly.Module);
+  });
+
+  it("fails inside workerd with an actionable error when the entry did not inject the module", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" });
+
+    await expect(compilerWasmLoader()()).rejects.toThrow(/cloudflare\/worker\.ts/);
+    await expect(compilerWasmLoader()()).rejects.toThrow(/Wasm code generation disallowed|request time/);
   });
 });

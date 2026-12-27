@@ -31,6 +31,7 @@ export default defineConfig({
             "tests/e2e/**/*.test.ts",
             "tests/auth/**/*.test.ts",
             "tests/handoff/**/*.test.ts",
+            "tests/workers/**/*.test.ts",
           ],
           globals: false,
         },

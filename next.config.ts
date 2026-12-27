@@ -51,8 +51,10 @@ const nextConfig: NextConfig = {
   // legacy `node_modules/.prisma/client` entry to remap any more; the app
   // never imports the bare `@prisma/client` package. Server builds only need
   // async WASM handling for the generated client's `query_compiler_bg.wasm`
-  // import (lib/prisma.ts additionally swaps that loader for an embedded
-  // base64 module at runtime — see its module header).
+  // import (lib/prisma.ts additionally swaps that loader for its own: the
+  // pre-compiled module injected by the Cloudflare Worker entry in workerd, or
+  // an in-process compile of Prisma's base64 copy in Node — see its module
+  // header and cloudflare/worker.ts).
   webpack(config, { isServer, nextRuntime }) {
     if (isServer && nextRuntime !== "edge") {
       config.experiments = {
