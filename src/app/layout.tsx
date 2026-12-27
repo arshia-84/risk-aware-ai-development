@@ -4,6 +4,7 @@ import "./globals.css";
 import { AccountHeader } from "@/components/auth/AccountHeader";
 import { PageTransition } from "@/components/ui/PageTransition";
 import { AuthProvider } from "@/components/auth/AuthProvider";
+import { GuideTour } from "@/components/guide/GuideTour";
 import { getAppUrl } from "@lib/config/appUrl";
 
 export const metadata: Metadata = {
@@ -26,6 +27,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <AuthProvider>
           <AccountHeader />
           <PageTransition>{children}</PageTransition>
+          <GuideTour />
         </AuthProvider>
       </body>
     </html>
