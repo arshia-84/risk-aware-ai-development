@@ -7,11 +7,20 @@ import { z } from "zod";
 
 export const EMAIL_MAX_LENGTH = 254;
 export const NAME_MAX_LENGTH = 120;
+export const USERNAME_MIN_LENGTH = 3;
+export const USERNAME_MAX_LENGTH = 32;
+/** Lowercase handle: letters, digits, and `.`/`_`/`-` between them. */
+export const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
 export const PASSWORD_MIN_LENGTH = 8;
 /** bcrypt uses at most 72 bytes of input; longer passwords are rejected, not truncated. */
 export const PASSWORD_MAX_BYTES = 72;
 
 export function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+/** Phase P1: usernames are case-insensitive handles stored lowercase. */
+export function normalizeUsername(value: string): string {
   return value.trim().toLowerCase();
 }
 
@@ -32,6 +41,19 @@ const signupPasswordField = z
     `Password must be at most ${PASSWORD_MAX_BYTES} bytes.`,
   );
 
+// Phase P1: required for every new signup, unique in the database
+// (`User.username @unique`). Legacy rows without a username stay valid.
+const usernameField = z
+  .string({ required_error: "Username is required." })
+  .trim()
+  .min(USERNAME_MIN_LENGTH, `Username must be at least ${USERNAME_MIN_LENGTH} characters.`)
+  .max(USERNAME_MAX_LENGTH, `Username must be at most ${USERNAME_MAX_LENGTH} characters.`)
+  .transform(normalizeUsername)
+  .refine(
+    (value) => USERNAME_PATTERN.test(value),
+    "Use only lowercase letters, digits, dots, underscores or dashes (starting and ending with a letter or digit).",
+  );
+
 const nameField = z
   .string()
   .trim()
@@ -41,6 +63,7 @@ const nameField = z
 
 export const signupSchema = z.object({
   email: emailField,
+  username: usernameField,
   password: signupPasswordField,
   name: nameField,
 });

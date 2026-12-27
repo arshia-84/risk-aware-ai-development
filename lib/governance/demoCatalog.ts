@@ -59,6 +59,13 @@ export interface StoredTaskDetail extends GovernanceTask {
   /** LLM-authored description / acceptance criteria from decomposition. */
   description?: string;
   acceptanceCriteria?: string[];
+  /**
+   * Phase P1: cached governance-signed handoff prompt. Generated once (first
+   * request) and served from here afterwards; `handoffGeneratedAt` is the ISO
+   * timestamp of that generation. Never regenerated implicitly.
+   */
+  handoffPrompt?: string;
+  handoffGeneratedAt?: string;
 }
 
 export const DEMO_TASKS: readonly StoredTaskDetail[] = [
@@ -214,6 +221,11 @@ function ensureLoadedFromDisk(env: NodeJS.ProcessEnv = process.env): void {
         potentialConsequences: Array.isArray(candidate.potentialConsequences)
           ? candidate.potentialConsequences.filter((c): c is string => typeof c === "string")
           : undefined,
+        // Phase P1: the cached handoff prompt survives a restart like the rest
+        // of the analyzed task (the Prisma column is the other store).
+        handoffPrompt: typeof candidate.handoffPrompt === "string" ? candidate.handoffPrompt : undefined,
+        handoffGeneratedAt:
+          typeof candidate.handoffGeneratedAt === "string" ? candidate.handoffGeneratedAt : undefined,
       });
     }
   } catch {
@@ -306,6 +318,25 @@ export function updateAnalyzedTaskStatus(
   const existing = map.get(taskId);
   if (!existing) return false;
   map.set(taskId, { ...existing, status, updatedAt: new Date().toISOString() });
+  persistRegistryToDisk(env);
+  return true;
+}
+
+/**
+ * Phase P1: caches a generated handoff prompt on an analyzed task (local mode).
+ * Returns `false` for tasks this registry does not own (static catalog tasks).
+ */
+export function updateAnalyzedTaskHandoff(
+  taskId: string,
+  prompt: string,
+  generatedAt: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  ensureLoadedFromDisk(env);
+  const map = getRegistryMap();
+  const existing = map.get(taskId);
+  if (!existing) return false;
+  map.set(taskId, { ...existing, handoffPrompt: prompt, handoffGeneratedAt: generatedAt });
   persistRegistryToDisk(env);
   return true;
 }

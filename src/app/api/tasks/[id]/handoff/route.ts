@@ -6,10 +6,18 @@
 //   AI not configured (dev/prod, no key) -> 503 AI_NOT_CONFIGURED
 //   AI provider failure              -> 502 AI_UPSTREAM_FAILED
 //
+// Phase P1 — cached prompts: the generated prompt is persisted on the task
+// (`TaskComponent.handoffPrompt` + `handoffGeneratedAt`, or the local registry
+// in no-DB mode). Every later request returns that stored text with
+// `cached: true` and does NOT call the AI. Only `?regenerate=true` from an
+// admin re-runs generation. Refreshing a project page therefore costs nothing
+// and can never produce a different prompt.
+//
 // The prompt text is LLM-generated (`lib/ai/llmHandoff.ts`); the deterministic
 // template is used only by the test-only mock gate. The HIGH-risk approval
 // status comes from the append-only audit ledger, never from the client, and
-// is checked before any LLM call.
+// is checked before any LLM call — including before a cached prompt is
+// released, so a rejected task cannot leak a previously generated prompt.
 //
 // Identity: any authenticated session may read a handoff prompt (developers paste
 // them into their agents).
@@ -37,6 +45,16 @@ import { checkRateLimit, rateLimitExceededResponse } from "@lib/security/rateLim
 export const dynamic = "force-dynamic";
 
 const taskIdParamSchema = z.string().trim().min(1).max(200);
+
+/** `?regenerate=true` (admin only) discards the cached prompt and re-runs the AI. */
+function regenerateRequested(request: Request): boolean {
+  try {
+    const value = new URL(request.url).searchParams.get("regenerate");
+    return value === "true" || value === "1";
+  } catch {
+    return false;
+  }
+}
 
 /** Accepts a bare `owner/repo` label for prompt context; anything else is ignored. */
 function repoLabelFromEnv(): string | undefined {
@@ -108,6 +126,31 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       );
     }
 
+    // Phase P1: serve the persisted prompt. The approval gate above runs first,
+    // so a cached prompt can never bypass it.
+    const regenerate = regenerateRequested(request);
+    if (regenerate && actor.actor.role !== "admin") {
+      return jsonError(
+        403,
+        "Only an admin may regenerate a handoff prompt; the stored prompt is returned as-is.",
+        "FORBIDDEN",
+      );
+    }
+    if (!regenerate && typeof task.handoffPrompt === "string" && task.handoffPrompt.trim()) {
+      return NextResponse.json(
+        {
+          prompt: task.handoffPrompt,
+          format: "markdown",
+          tier: task.riskLevel,
+          ready: true,
+          cached: true,
+          ...(task.handoffGeneratedAt ? { generatedAt: task.handoffGeneratedAt } : {}),
+        },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const generatedAt = new Date().toISOString();
     const prompt = await generateHandoffPrompt(
       {
         id: task.id,
@@ -128,11 +171,25 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       {
         project: projectContextFromEnv(task.projectId),
         approval,
-        generatedAt: new Date().toISOString(),
+        generatedAt,
       },
     );
 
-    return NextResponse.json({ prompt, format: "markdown", tier: task.riskLevel, ready: true });
+    // Cache it on the task (best-effort: a static catalog task has no row).
+    const stored = (await runtimeState.tasks.saveHandoffPrompt?.(task.id, prompt, generatedAt)) ?? false;
+
+    return NextResponse.json(
+      {
+        prompt,
+        format: "markdown",
+        tier: task.riskLevel,
+        ready: true,
+        cached: false,
+        generatedAt,
+        stored,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     if (error instanceof AiNotConfiguredError) {
       return NextResponse.json(

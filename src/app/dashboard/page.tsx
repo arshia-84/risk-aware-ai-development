@@ -1,14 +1,20 @@
-// /dashboard (Phase 7): the signed-in user's analyzed projects.
+// /dashboard (Phase 7 + P1): the signed-in user's persisted projects.
 // Middleware redirects anonymous requests to /login; this server-side check
 // is defence in depth. Listing is owner-scoped in the project repository.
+//
+// Phase P1: every row shows name, analysis status (PENDING | ANALYZED |
+// FAILED), the analyzed date, task count and highest risk tier, plus the
+// actions Open, Delete and — only while PENDING/FAILED — Analyze. Rendering
+// this page never starts an analysis: it is a pure read of the database.
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { FolderKanban, Plus } from "lucide-react";
 import { auth } from "@lib/auth/nextauth";
 import { serializeProject } from "@lib/governance/projects";
 import { getGovernanceRuntime, resolveProjectRepository } from "@lib/governance/runtime";
+import { AnalyzeProjectButton } from "@/components/dashboard/AnalyzeProjectButton";
 import { DeleteProjectButton } from "@/components/dashboard/DeleteProjectButton";
-import { RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
+import { AnalysisStatusPill, RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
 
 // Cloudflare Workers deployment via @opennextjs/cloudflare (OpenNext, see
 // DEPLOYMENT.md): routes/pages run on the Node.js runtime provided by the
@@ -42,6 +48,7 @@ export default async function DashboardPage() {
       return serializeProject(record, entries);
     }),
   );
+  const isAdmin = user.role === "admin";
 
   return (
     <main className="relative mx-auto max-w-5xl space-y-6 px-4 py-10 sm:px-6">
@@ -49,8 +56,8 @@ export default async function DashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-white">Your projects</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Analyzed projects owned by <span className="font-mono text-slate-200">{user.email}</span> ({user.role}).
-            Every analysis is persisted here and survives restarts.
+            Projects owned by <span className="font-mono text-slate-200">{user.email}</span> ({user.role}). Every
+            analysis is persisted here and survives restarts — nothing is re-analyzed on refresh.
           </p>
         </div>
         <Link
@@ -65,10 +72,10 @@ export default async function DashboardPage() {
       {projects.length === 0 ? (
         <section className="rounded-xl border border-dashed border-slate-700 bg-[#0b111c] p-8 text-center">
           <FolderKanban className="mx-auto h-8 w-8 text-cyan-300" aria-hidden />
-          <h2 className="mt-3 text-sm font-semibold text-white">No analyzed projects yet</h2>
+          <h2 className="mt-3 text-sm font-semibold text-white">No projects yet</h2>
           <p className="mx-auto mt-1 max-w-md text-sm text-slate-400">
-            Run your first risk analysis: the result is saved as a project with per-task risk tiers, approval
-            actions, and handoff prompts.
+            Start your first analysis: the result is saved as a project with per-task risk tiers, approval actions,
+            and cached handoff prompts.
           </p>
           <Link
             href="/dashboard/new"
@@ -86,7 +93,7 @@ export default async function DashboardPage() {
                 <th scope="col" className="px-4 py-3 font-medium">Project</th>
                 <th scope="col" className="hidden px-4 py-3 font-medium sm:table-cell">Tasks</th>
                 <th scope="col" className="hidden px-4 py-3 font-medium md:table-cell">Highest risk</th>
-                <th scope="col" className="hidden px-4 py-3 font-medium lg:table-cell">Last analyzed</th>
+                <th scope="col" className="hidden px-4 py-3 font-medium lg:table-cell">Analyzed</th>
                 <th scope="col" className="px-4 py-3 font-medium">Status</th>
                 <th scope="col" className="px-4 py-3 text-right font-medium">Actions</th>
               </tr>
@@ -116,10 +123,13 @@ export default async function DashboardPage() {
                     )}
                   </td>
                   <td className="hidden px-4 py-3 text-xs text-slate-400 lg:table-cell">
-                    {formatDateTime(project.lastAnalyzedAt)}
+                    {project.analyzedAt ? formatDateTime(project.analyzedAt) : <span className="text-slate-500">—</span>}
                   </td>
                   <td className="px-4 py-3">
-                    <StatusPill status={project.status} />
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <AnalysisStatusPill status={project.analysisStatus} />
+                      <StatusPill status={project.status} />
+                    </span>
                   </td>
                   <td className="px-4 py-3">
                     <span className="flex flex-wrap items-center justify-end gap-2">
@@ -127,8 +137,16 @@ export default async function DashboardPage() {
                         href={`/dashboard/projects/${encodeURIComponent(project.id)}`}
                         className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
                       >
-                        Open project
+                        Open
                       </Link>
+                      <AnalyzeProjectButton
+                        projectId={project.id}
+                        projectName={project.name}
+                        prompt={project.description}
+                        analysisStatus={project.analysisStatus}
+                        analyzedAt={project.analyzedAt}
+                        isAdmin={isAdmin}
+                      />
                       <DeleteProjectButton projectId={project.id} projectName={project.name} />
                     </span>
                   </td>
@@ -140,11 +158,11 @@ export default async function DashboardPage() {
       )}
 
       <p className="text-xs text-slate-500">
-        Open the{" "}
-        <Link href="/demo" className="text-cyan-300 underline-offset-2 hover:underline">
-          live workspace
+        Analysis runs once per project, on an explicit click — refreshing this page only re-reads the database.{" "}
+        <Link href="/dashboard/new" className="text-cyan-300 underline-offset-2 hover:underline">
+          Start a new analysis
         </Link>{" "}
-        for the full autonomous-development flow, or create a tracked project above.
+        to create another project.
       </p>
     </main>
   );

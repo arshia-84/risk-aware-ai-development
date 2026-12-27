@@ -1,9 +1,14 @@
-// /dashboard/projects/[id] (Phase 7): project detail.
-// Tasks with risk tiers, approval state + gate actions, the audit chain
+// /dashboard/projects/[id] (Phase 7 + P1): project detail.
+// Saved tasks with risk tiers, approval state + gate actions, the audit chain
 // summary, and the governance-signed Handoff Prompt per task (Copy +
 // Download .md; LOW/MEDIUM immediately, HIGH after approval). There is
 // deliberately no code preview/viewer here — the handoff prompt is the
 // only artifact this page produces.
+//
+// Phase P1: the page shows the analysis lifecycle (status + "Analyzed on
+// <date>") and only offers Analyze while the project is PENDING/FAILED. Handoff
+// prompts already persisted on a task are rendered straight from the record
+// (no request, no AI); a prompt is generated at most once per task.
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { FileCheck2, Link2, ShieldAlert } from "lucide-react";
@@ -12,9 +17,11 @@ import { canApproveTasks } from "@lib/auth/rbac";
 import { buildAuditReport } from "@lib/governance/auditReport";
 import { matchesOwner, serializeProject, type ProjectTaskView } from "@lib/governance/projects";
 import { getGovernanceRuntime, resolveProjectRepository } from "@lib/governance/runtime";
+import { AnalyzeProjectButton } from "@/components/dashboard/AnalyzeProjectButton";
 import { DeleteProjectButton } from "@/components/dashboard/DeleteProjectButton";
 import { ProjectApprovalControls } from "@/components/dashboard/ProjectApprovalControls";
-import { RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
+import { ProjectAuditDrawer } from "@/components/dashboard/ProjectAuditDrawer";
+import { AnalysisStatusPill, RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
 import { HandoffPromptSection } from "@/components/handoff/HandoffPromptSection";
 import type { RiskLevel } from "@lib/risk/types";
 
@@ -136,7 +143,13 @@ function TaskCard({
         />
       )}
 
-      <HandoffPromptSection taskId={task.id} riskLevel={task.riskLevel} approvedByHuman={task.approvedByHuman} />
+      <HandoffPromptSection
+        taskId={task.id}
+        riskLevel={task.riskLevel}
+        approvedByHuman={task.approvedByHuman}
+        initialPrompt={task.handoffPrompt ?? null}
+        generatedAt={task.handoffGeneratedAt ?? null}
+      />
     </article>
   );
 }
@@ -201,7 +214,13 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
               )}
             </span>
             <span>
-              Last analyzed <span className="font-semibold text-slate-200">{formatDateTime(project.lastAnalyzedAt)}</span>
+              Analysis <AnalysisStatusPill status={project.analysisStatus} />
+            </span>
+            <span>
+              {project.analyzedAt ? "Analyzed on" : "Last activity"}{" "}
+              <span className="font-semibold text-slate-200">
+                {formatDateTime(project.analyzedAt ?? project.lastAnalyzedAt)}
+              </span>
             </span>
             <span>
               Created <span className="font-semibold text-slate-200">{formatDateTime(project.createdAt)}</span>
@@ -210,9 +229,17 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         </div>
         <span className="flex flex-wrap items-center gap-2">
           <StatusPill status={project.status} />
+          <AnalyzeProjectButton
+            projectId={project.id}
+            projectName={project.name}
+            prompt={project.description}
+            analysisStatus={project.analysisStatus}
+            analyzedAt={project.analyzedAt}
+            isAdmin={user.role === "admin"}
+          />
           <Link
             href="/dashboard/new"
-            className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-200"
           >
             New analysis
           </Link>
@@ -227,7 +254,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         </h2>
         {tasks.length === 0 ? (
           <p className="rounded-xl border border-dashed border-slate-700 bg-[#0b111c] p-6 text-sm text-slate-400">
-            This project has no tasks yet. Run a new analysis to populate it.
+            This project has no tasks yet. Use the Analyze action above to run its analysis once.
           </p>
         ) : (
           tasks.map((task) => (
@@ -307,8 +334,22 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
           <p className="mt-3 text-xs text-slate-500">No approval decisions recorded for this project yet.</p>
         )}
 
+        <p className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+          <ProjectAuditDrawer
+            canExport={canExportAudit}
+            initialReport={{
+              ok: true,
+              projectId: report.projectId,
+              generatedAt: report.generatedAt,
+              store: report.store,
+              chain: report.chain,
+              entries: report.entries,
+            }}
+          />
+        </p>
+
         {canExportAudit && (
-          <p className="mt-4 flex flex-wrap gap-2 text-xs">
+          <p className="mt-2 flex flex-wrap gap-2 text-xs">
             <a
               href={`/api/projects/${encodeURIComponent(project.id)}/audit?format=csv`}
               className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 font-semibold text-cyan-200 transition hover:bg-cyan-500/20"

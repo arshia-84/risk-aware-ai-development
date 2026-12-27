@@ -324,6 +324,10 @@ describe("TASK_NOT_FOUND regression (a): analyze -> restart -> handoff/approve",
     const projects = await resolveProjectRepository(runtime2).listForUser(owner);
     expect(projects.map((p) => p.id)).toContain("proj-restart-a");
     expect(projects.find((p) => p.id === "proj-restart-a")?.taskCount).toBe(analyzed.components.length);
+    // Phase P1: the analysis lifecycle survives the restart too (projects.json).
+    const restarted = projects.find((p) => p.id === "proj-restart-a");
+    expect(restarted?.analysisStatus).toBe("ANALYZED");
+    expect(restarted?.analyzedAt).toBeTruthy();
 
     // LOW/MEDIUM handoff works immediately after restart.
     signIn(owner.id, owner.email, "developer");

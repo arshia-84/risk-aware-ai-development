@@ -34,6 +34,7 @@ describe("client validation on /signup", () => {
     const user = userEvent.setup();
     render(<SignupForm />);
 
+    await user.type(screen.getByLabelText("Username"), "ada");
     await user.type(screen.getByLabelText("Email"), "not-an-email");
     await user.type(screen.getByLabelText("Password"), "short");
     await user.click(screen.getByRole("button", { name: /Create account/i }));

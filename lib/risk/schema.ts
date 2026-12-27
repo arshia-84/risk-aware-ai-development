@@ -61,6 +61,11 @@ export const analyzeRequestSchema = z.object({
   projectId: z.string().min(1).max(100).optional(),
   projectName: z.string().min(1).max(200).optional(),
   stream: z.boolean().optional(),
+  /**
+   * Phase P1: explicit re-analysis of an already ANALYZED project. Honoured
+   * ONLY for an admin actor; anyone else still gets 409 ALREADY_ANALYZED.
+   */
+  force: z.boolean().optional(),
 });
 
 export const analyzeResponseSchema = z.object({

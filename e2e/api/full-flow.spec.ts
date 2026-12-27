@@ -32,6 +32,13 @@ function clientIp(): Record<string, string> {
   return { "x-forwarded-for": `203.0.113.${10 + ipCounter}` };
 }
 
+// Phase P1: a project is analyzed exactly once, so ids are unique per run
+// (a re-run against the same database must not hit 409 ALREADY_ANALYZED).
+const RUN_ID = Date.now().toString(36);
+function projectIdFor(label: string): string {
+  return `e2e-${label}-${RUN_ID}`;
+}
+
 interface Component {
   id: string;
   riskLevel: "LOW" | "MEDIUM" | "HIGH";
@@ -54,7 +61,7 @@ async function analyze(request: APIRequestContext, projectId: string): Promise<A
 
 test("full flow: analyze -> tiers -> HIGH gate -> approve -> audit verified -> handoff released -> removed routes 404", async ({ request }) => {
   // 1) Analyze + 2) risk tiers
-  const analyzed = await analyze(request, "e2e-api-full");
+  const analyzed = await analyze(request, projectIdFor("api-full"));
   const tiers = new Set(analyzed.components.map((c) => c.riskLevel));
   expect(tiers.has("HIGH")).toBe(true);
   expect(tiers.has("LOW")).toBe(true);
@@ -140,7 +147,7 @@ test("full flow: analyze -> tiers -> HIGH gate -> approve -> audit verified -> h
 
 test("SSE analyze streams stage/result/done events", async ({ request }) => {
   const res = await request.post("/api/projects/analyze/stream", {
-    data: { prompt: PROMPT, projectId: "e2e-api-sse" },
+    data: { prompt: PROMPT, projectId: projectIdFor("api-sse") },
     headers: { ...clientIp(), accept: "text/event-stream" },
   });
   expect(res.status()).toBe(200);

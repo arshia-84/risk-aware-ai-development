@@ -56,14 +56,16 @@ let developerCounter = 0;
  * Creates a fresh `developer` account through POST /api/auth/signup (the real
  * signup path, rate-limited per client IP) and returns its credentials.
  */
-export async function createDeveloperAccount(): Promise<{ email: string; password: string }> {
+export async function createDeveloperAccount(): Promise<{ email: string; username: string; password: string }> {
   developerCounter += 1;
-  const email = `developer-e2e-${Date.now()}-${developerCounter}@example.com`;
+  const handle = `dev-e2e-${Date.now()}-${developerCounter}`;
+  const email = `${handle}@example.com`;
   const password = "Developer-e2e-2026!";
   const context = await playwrightRequest.newContext({ baseURL: E2E_BASE_URL });
   try {
     const response = await context.post("/api/auth/signup", {
-      data: { email, password, name: "E2E Developer" },
+      // Phase P1: username is required and unique on every new account.
+      data: { email, username: handle, password, name: "E2E Developer" },
       headers: { "x-forwarded-for": `198.51.100.${(developerCounter % 200) + 20}` },
     });
     if (response.status() !== 201) {
@@ -72,7 +74,7 @@ export async function createDeveloperAccount(): Promise<{ email: string; passwor
   } finally {
     await context.dispose();
   }
-  return { email, password };
+  return { email, username: handle, password };
 }
 
 /** Signs up a fresh developer and returns the cookie for it. */

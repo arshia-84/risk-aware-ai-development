@@ -1,13 +1,19 @@
 // POST /api/auth/signup (Phase 6): create a developer account.
 //
-// Body: { "email": string, "password": string (>= 8, <= 72 bytes), "name"?: string }
-// 201 → { ok: true, user: { id, email, name, role: "developer" } }. The caller then
-// signs in through Auth.js (`signIn("credentials", …)`), so this endpoint never
-// sets a session cookie itself.
-// 400 INVALID_INPUT · 409 EMAIL_TAKEN · 429 RATE_LIMITED · 503 AUTH_STORE_UNAVAILABLE
+// Body: { "email": string, "username": string (3-32, unique),
+//         "password": string (>= 8, <= 72 bytes), "name"?: string }
+// 201 → { ok: true, user: { id, email, username, name, role: "developer" } }. The
+// caller then signs in through Auth.js (`signIn("credentials", …)`), so this
+// endpoint never sets a session cookie itself.
+// 400 INVALID_INPUT · 409 EMAIL_TAKEN / USERNAME_TAKEN · 429 RATE_LIMITED
+// 503 AUTH_STORE_UNAVAILABLE
+//
+// Phase P1: `username` is required for every new account and unique in the
+// database — a duplicate handle answers 409 USERNAME_TAKEN, a duplicate email
+// 409 EMAIL_TAKEN.
 
 import { NextResponse } from "next/server";
-import { createAccount, EmailTakenError } from "@lib/auth/accounts";
+import { createAccount, EmailTakenError, UsernameTakenError } from "@lib/auth/accounts";
 import { getAccountRepository } from "@lib/auth/userStore";
 import { signupSchema } from "@lib/auth/validation";
 import { formatZodIssues, internalErrorResponse, jsonError } from "@lib/security/http";
@@ -50,6 +56,9 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof EmailTakenError) {
       return jsonError(409, error.message, "EMAIL_TAKEN");
+    }
+    if (error instanceof UsernameTakenError) {
+      return jsonError(409, error.message, "USERNAME_TAKEN");
     }
     return internalErrorResponse("POST /api/auth/signup", error);
   }

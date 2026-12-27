@@ -52,3 +52,30 @@ export function StatusPill({ status }: { status: string }) {
     </span>
   );
 }
+
+// Phase P1: analysis lifecycle badge (PENDING | ANALYZED | FAILED). Distinct
+// from `StatusPill`, which reflects the approval/review state derived from the
+// project's tasks.
+const ANALYSIS_STYLES: Record<string, string> = {
+  PENDING: "text-amber-300 bg-amber-950/40 border-amber-500/35",
+  ANALYZED: "text-emerald-300 bg-emerald-950/40 border-emerald-500/35",
+  FAILED: "text-rose-300 bg-rose-950/50 border-rose-500/35",
+};
+
+const ANALYSIS_LABELS: Record<string, string> = {
+  PENDING: "Draft",
+  ANALYZED: "Analyzed",
+  FAILED: "Analysis failed",
+};
+
+export function AnalysisStatusPill({ status }: { status: string }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+        ANALYSIS_STYLES[status] ?? ANALYSIS_STYLES.PENDING
+      }`}
+    >
+      {ANALYSIS_LABELS[status] ?? status}
+    </span>
+  );
+}

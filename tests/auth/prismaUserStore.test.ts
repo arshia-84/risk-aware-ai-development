@@ -9,7 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as signupPost } from "@/app/api/auth/signup/route";
-import { createAccount, EmailTakenError } from "@lib/auth/accounts";
+import { createAccount, EmailTakenError, UsernameTakenError } from "@lib/auth/accounts";
 import { authorizeCredentials } from "@lib/auth/credentials";
 import { hashPassword } from "@lib/auth/password";
 import {
@@ -23,6 +23,7 @@ import { jsonRequest } from "../governance/helpers";
 interface FakeUserRow {
   id: string;
   email: string;
+  username: string | null;
   name: string | null;
   passwordHash: string | null;
   role: string;
@@ -34,16 +35,30 @@ function createFakePrismaUserClient(initial: FakeUserRow[] = []) {
   const client: PrismaUserClient = {
     user: {
       async findUnique(args) {
-        return rows.find((row) => row.email === args.where.email) ?? null;
+        const where = args.where as { email?: string; username?: string };
+        if (typeof where.username === "string") {
+          return rows.find((row) => row.username === where.username) ?? null;
+        }
+        return rows.find((row) => row.email === where.email) ?? null;
       },
       async create(args) {
         if (rows.some((row) => row.email === args.data.email)) {
-          throw Object.assign(new Error("Unique constraint failed on the fields: (`email`)"), { code: "P2002" });
+          throw Object.assign(new Error("Unique constraint failed on the fields: (`email`)"), {
+            code: "P2002",
+            meta: { target: ["email"] },
+          });
+        }
+        if (args.data.username && rows.some((row) => row.username === args.data.username)) {
+          throw Object.assign(new Error("Unique constraint failed on the fields: (`username`)"), {
+            code: "P2002",
+            meta: { target: ["username"] },
+          });
         }
         sequence += 1;
         const row: FakeUserRow = {
           id: `user_db_${sequence}`,
           email: args.data.email,
+          username: args.data.username,
           name: args.data.name,
           passwordHash: args.data.passwordHash,
           role: args.data.role,
@@ -62,37 +77,49 @@ describe("createPrismaAccountRepository (mocked PrismaClient)", () => {
     const repository = createPrismaAccountRepository(client);
 
     const user = await createAccount(
-      { email: "  Developer@Example.com ", password: "a-long-password", name: "Dev" },
+      { email: "  Developer@Example.com ", username: "Developer", password: "a-long-password", name: "Dev" },
       repository,
     );
 
     expect(user).toEqual({
       id: expect.any(String),
       email: "developer@example.com",
+      username: "developer",
       name: "Dev",
       role: "developer",
     });
     expect(JSON.stringify(user)).not.toContain("passwordHash");
     expect(rows).toHaveLength(1);
     expect(rows[0].email).toBe("developer@example.com");
+    expect(rows[0].username).toBe("developer");
     expect(rows[0].passwordHash).toMatch(/^\$2[aby]\$\d{2}\$/);
     expect(rows[0].passwordHash).not.toBe("a-long-password");
   });
 
   it("findByEmail returns the parsed row, and null for an unknown email", async () => {
     const { client } = createFakePrismaUserClient([
-      { id: "user_1", email: "known@example.com", name: "Known", passwordHash: "$2b$12$storedhash", role: "developer" },
+      {
+        id: "user_1",
+        email: "known@example.com",
+        username: "known",
+        name: "Known",
+        passwordHash: "$2b$12$storedhash",
+        role: "developer",
+      },
     ]);
     const repository = createPrismaAccountRepository(client);
 
     await expect(repository.findByEmail("known@example.com")).resolves.toEqual({
       id: "user_1",
       email: "known@example.com",
+      username: "known",
       name: "Known",
       role: "developer",
       passwordHash: "$2b$12$storedhash",
     });
     await expect(repository.findByEmail("missing@example.com")).resolves.toBeNull();
+    await expect(repository.findByUsername?.("known")).resolves.toMatchObject({ email: "known@example.com" });
+    await expect(repository.findByUsername?.("nobody")).resolves.toBeNull();
   });
 
   it("maps a Prisma P2002 unique violation to EmailTakenError (race-safe)", async () => {
@@ -101,6 +128,7 @@ describe("createPrismaAccountRepository (mocked PrismaClient)", () => {
 
     await repository.create({
       email: "dup@example.com",
+      username: "dup",
       name: null,
       passwordHash: await hashPassword("a-long-password"),
       role: "developer",
@@ -108,11 +136,34 @@ describe("createPrismaAccountRepository (mocked PrismaClient)", () => {
     await expect(
       repository.create({
         email: "dup@example.com",
+        username: "dup-two",
         name: null,
         passwordHash: await hashPassword("another-password"),
         role: "developer",
       }),
     ).rejects.toBeInstanceOf(EmailTakenError);
+  });
+
+  it("maps a P2002 on `username` to UsernameTakenError (Phase P1)", async () => {
+    const { client } = createFakePrismaUserClient();
+    const repository = createPrismaAccountRepository(client);
+
+    await repository.create({
+      email: "one@example.com",
+      username: "taken-handle",
+      name: null,
+      passwordHash: await hashPassword("a-long-password"),
+      role: "developer",
+    });
+    await expect(
+      repository.create({
+        email: "two@example.com",
+        username: "taken-handle",
+        name: null,
+        passwordHash: await hashPassword("another-password"),
+        role: "developer",
+      }),
+    ).rejects.toBeInstanceOf(UsernameTakenError);
   });
 });
 
@@ -122,6 +173,7 @@ describe("login against the Prisma-backed repository (mocked PrismaClient)", () 
       {
         id: "user_seed_1",
         email: "reviewer@example.com",
+        username: "reviewer",
         name: "Security Reviewer",
         passwordHash: await hashPassword("Reviewer-dev-2026!"),
         role: "security_reviewer",
@@ -160,14 +212,24 @@ describe("POST /api/auth/signup with a mocked Prisma client", () => {
     setAccountRepositoryForTests(createPrismaAccountRepository(client));
 
     const response = await signupPost(
-      jsonRequest("http://localhost/api/auth/signup", { email: "via-prisma@example.com", password: "a-long-password" }),
+      jsonRequest("http://localhost/api/auth/signup", {
+        email: "via-prisma@example.com",
+        username: "via-prisma",
+        password: "a-long-password",
+      }),
     );
 
     expect(response.status).toBe(201);
     const body = await response.json();
     expect(body).toEqual({
       ok: true,
-      user: { id: expect.any(String), email: "via-prisma@example.com", name: null, role: "developer" },
+      user: {
+        id: expect.any(String),
+        email: "via-prisma@example.com",
+        username: "via-prisma",
+        name: null,
+        role: "developer",
+      },
     });
     expect(JSON.stringify(body)).not.toContain("passwordHash");
     expect(rows).toHaveLength(1);
@@ -181,6 +243,7 @@ describe("getAccountRepository wiring through the centralized factory", () => {
       {
         id: "user_wire_1",
         email: "wired@example.com",
+        username: "wired",
         name: "Wired",
         passwordHash: await hashPassword("a-long-password"),
         role: "developer",

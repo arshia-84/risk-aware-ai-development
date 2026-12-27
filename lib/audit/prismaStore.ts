@@ -54,6 +54,7 @@ export interface PrismaProjectDelegate {
   create?(args: Record<string, unknown>): Promise<unknown>;
   findUnique?(args: Record<string, unknown>): Promise<unknown>;
   findMany?(args?: Record<string, unknown>): Promise<unknown>;
+  update?(args: Record<string, unknown>): Promise<unknown>;
   delete?(args: Record<string, unknown>): Promise<unknown>;
 }
 

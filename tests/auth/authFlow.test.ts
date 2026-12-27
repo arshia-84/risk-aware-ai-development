@@ -67,7 +67,7 @@ describe("login returns a session (Auth.js + Credentials + JWT)", () => {
   it("issues a session cookie carrying the user id and role, and never the password hash", async () => {
     const repo = createMemoryAccountRepository();
     setAccountRepositoryForTests(repo);
-    await createAccount({ email: "dev@example.com", password: PASSWORD, name: "Dev" }, repo);
+    await createAccount({ email: "dev@example.com", username: "dev", password: PASSWORD, name: "Dev" }, repo);
 
     const { response, cookies } = await signIn("dev@example.com", PASSWORD);
     expect(response.status).toBe(302);
@@ -84,7 +84,7 @@ describe("login returns a session (Auth.js + Credentials + JWT)", () => {
   it("carries the persisted role into the session (admin)", async () => {
     const repo = createMemoryAccountRepository();
     setAccountRepositoryForTests(repo);
-    await createAccount({ email: "admin@example.com", password: PASSWORD }, repo);
+    await createAccount({ email: "admin@example.com", username: "admin-flow", password: PASSWORD }, repo);
     repo.records[0].role = "admin";
 
     const { cookies } = await signIn("admin@example.com", PASSWORD);
@@ -95,7 +95,7 @@ describe("login returns a session (Auth.js + Credentials + JWT)", () => {
   it("issues no session for a wrong password", async () => {
     const repo = createMemoryAccountRepository();
     setAccountRepositoryForTests(repo);
-    await createAccount({ email: "dev@example.com", password: PASSWORD }, repo);
+    await createAccount({ email: "dev@example.com", username: "dev-wrong-pass", password: PASSWORD }, repo);
 
     const { response, cookies } = await signIn("dev@example.com", "wrong-password-value");
     // Auth.js redirects failed credential sign-ins to the custom sign-in page with an error code.
