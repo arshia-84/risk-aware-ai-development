@@ -14,7 +14,14 @@
   // (see DEPLOYMENT.md). NODE_VERSION=22 is set as a build environment
   // variable on the build machine / Workers Builds.
   "name": "risk-aware-ai-development",
-  "main": ".open-next/worker.js",
+  // Custom Worker entry (OpenNext's "custom worker" pattern): it re-exports the
+  // generated `.open-next/worker.js` handler and statically imports Prisma's
+  // Query Compiler `.wasm`, publishing the pre-compiled module on `globalThis`
+  // for `lib/prisma.ts`. workerd forbids compiling Wasm from bytes at request
+  // time ("Wasm code generation disallowed by embedder"), so the module must be
+  // imported here for wrangler to pre-compile it at deploy time. See
+  // cloudflare/worker.ts and DEPLOYMENT.md.
+  "main": "cloudflare/worker.ts",
   "compatibility_date": "2025-06-01",
   // nodejs_compat: provides the Node.js APIs the Next.js Node runtime
   // touches (process.env, process.getBuiltinModule, ...) inside Workers.

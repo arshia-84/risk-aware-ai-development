@@ -21,9 +21,17 @@
 //     instead of the legacy `node_modules/.prisma/client` package. Because
 //     that generated entry loads its Query Compiler WASM with
 //     `fs.readFileSync` (unavailable in Workers), `configOverride` supplies
-//     both the WASM glue and bytes from Prisma's packaged JavaScript/base64
-//     modules; the Worker has no Node filesystem loader or bare unbundled
-//     `.wasm` dependency.
+//     both the WASM glue and the compiled module; the Worker has no Node
+//     filesystem loader or bare unbundled `.wasm` dependency.
+//   * In Cloudflare Workers the compiled module MUST come from the Worker
+//     entry (`cloudflare/worker.ts`), which statically imports the `.wasm`
+//     file so wrangler pre-compiles it at deploy time and hands it over as
+//     `globalThis.__PRISMA_QUERY_COMPILER_WASM__`. workerd forbids Wasm *code
+//     generation* at request time — compiling Prisma's base64 copy with
+//     `new WebAssembly.Module(bytes)` there throws "Wasm code generation
+//     disallowed by embedder", which is what broke `/api/auth/signup`. Node
+//     (next dev, Docker, vitest, prisma seed) has no such restriction and
+//     compiles the base64 copy in-process, exactly as before.
 //   * The connection string comes from `DATABASE_URL` (the POOLED Neon
 //     endpoint). Migrations/introspection use the direct (unpooled) string
 //     via `directUrl = env("DIRECT_URL")` in the schema and are run locally
@@ -43,7 +51,9 @@ import { PrismaClient } from "@/generated/prisma/client";
 import { PrismaNeon } from "@prisma/adapter-neon";
 // The Query Compiler WASM for PostgreSQL, embedded as base64 by
 // @prisma/client itself (the same module its edge runtime uses). Importing
-// it is a plain string constant — no filesystem access, in any bundler.
+// it is a plain string constant — no filesystem access, in any bundler. It is
+// only *compiled* in Node: in Workers `cloudflare/worker.ts` supplies an
+// already-compiled module (see below).
 import { wasm as queryCompilerWasmBase64 } from "@prisma/client/runtime/query_compiler_bg.postgresql.wasm-base64.mjs";
 
 /** The application-wide Prisma client type (generated, engine-free). */
@@ -88,12 +98,53 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 
 let queryCompilerWasmModule: Promise<WebAssembly.Module> | undefined;
 
+/** True inside Cloudflare's Workers runtime (workerd), false in Node. */
+function isCloudflareWorkersRuntime(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    typeof navigator.userAgent === "string" &&
+    navigator.userAgent === "Cloudflare-Workers"
+  );
+}
+
 /**
- * Loads the Query Compiler WASM from the embedded base64 copy. Replaces the
- * generated loader's `fs.readFileSync(...query_compiler_bg.wasm)`, which
- * throws under Workers' unenv `node:fs` polyfill. Compiled once per isolate.
+ * The already-compiled Query Compiler module published by the Worker entry
+ * (`cloudflare/worker.ts`), if this code is running inside that Worker.
+ */
+function injectedQueryCompilerWasmModule(): WebAssembly.Module | undefined {
+  const injected = globalThis.__PRISMA_QUERY_COMPILER_WASM__;
+  return injected instanceof WebAssembly.Module ? injected : undefined;
+}
+
+/**
+ * Provides the Query Compiler module, in this order:
+ *
+ *   1. the module injected by the Cloudflare Worker entry (workerd), which
+ *      wrangler pre-compiled from a static `.wasm` import at deploy time;
+ *   2. otherwise Prisma's embedded base64 copy compiled in-process (Node: next
+ *      dev, Docker, vitest, prisma seed).
+ *
+ * Under workerd the base64 path cannot work — `new WebAssembly.Module(bytes)`
+ * throws "Wasm code generation disallowed by embedder" — so running there
+ * without the injection is reported as a configuration error naming the entry
+ * file, rather than surfacing that opaque CompileError on the first query.
  */
 function loadQueryCompilerWasmModule(): Promise<WebAssembly.Module> {
+  const injected = injectedQueryCompilerWasmModule();
+  if (injected) return Promise.resolve(injected);
+  if (isCloudflareWorkersRuntime()) {
+    return Promise.reject(
+      new Error(
+        "Prisma's Query Compiler WASM was not injected into this Worker. " +
+          "The Cloudflare entry point (cloudflare/worker.ts, referenced by " +
+          "wrangler.jsonc `main`) must statically import " +
+          "./query_compiler_bg.postgresql.wasm and assign it to " +
+          "globalThis.__PRISMA_QUERY_COMPILER_WASM__ before requests are served: " +
+          "workerd cannot compile WASM from bytes at request time. " +
+          "Run `npm run build:worker` (which runs `npm run prisma:wasm`).",
+      ),
+    );
+  }
   queryCompilerWasmModule ??= Promise.resolve().then(
     () => new WebAssembly.Module(decodeBase64ToBytes(queryCompilerWasmBase64)),
   );
@@ -104,7 +155,8 @@ function loadQueryCompilerWasmModule(): Promise<WebAssembly.Module> {
  * Loads Prisma's WASM-bindgen glue as a normal JavaScript module. The
  * generated workerd entry includes a relative glue loader that is not
  * portable through OpenNext's server bundler, so use Prisma's packaged glue
- * module directly; the WASM bytes come from the embedded base64 module below.
+ * module directly; the WASM module itself comes from
+ * `loadQueryCompilerWasmModule` above.
  */
 async function loadQueryCompilerRuntime(): Promise<unknown> {
   const glue = (await import("@prisma/client/runtime/query_compiler_bg.postgresql.js")) as {
@@ -133,9 +185,10 @@ export function createPrismaClient(connectionString: string): AppPrismaClient {
   const adapter = new PrismaNeon({ connectionString: url });
   // `__internal.configOverride` is Prisma's own hook for adjusting the
   // generated client config (typed in the runtime options). We use it to
-  // swap the Query Compiler WASM loader for the embedded-base64 one — see
-  // the module header. The `as unknown as` cast is needed because the
-  // generated client's option type does not declare `__internal`.
+  // swap the Query Compiler WASM loader for our own (Worker entry injection in
+  // workerd, base64 compile in Node) — see the module header. The
+  // `as unknown as` cast is needed because the generated client's option type
+  // does not declare `__internal`.
   const options = {
     adapter,
     __internal: {

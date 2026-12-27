@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "build:worker": "npx prisma generate && npx opennextjs-cloudflare build --dangerouslyUseUnsupportedNextVersion && node scripts/verify-prisma-worker-bundle.mjs",
+    "build:worker": "npx prisma generate && npm run prisma:wasm && npx opennextjs-cloudflare build --dangerouslyUseUnsupportedNextVersion && node scripts/verify-prisma-worker-bundle.mjs",
+    "prisma:wasm": "node scripts/generate-prisma-query-compiler-wasm.mjs",
+    "verify:worker-bundle": "npx wrangler deploy --dry-run --outdir .wrangler/dry-run",
     "deploy:worker": "npx wrangler deploy",
     "start": "next start",
     "lint": "next lint",
