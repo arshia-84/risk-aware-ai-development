@@ -16,18 +16,12 @@
 //     driver (@neondatabase/serverless) over HTTP/WebSocket — both available
 //     in Cloudflare Workers (with the `nodejs_compat` flag) and in
 //     Node >= 22 (global WebSocket) for local dev and the seed script.
-//   * The generated Node entry point loads the Query Compiler WASM with
-//     `fs.readFileSync(query_compiler_bg.wasm)`. Workers has no filesystem:
-//     under `nodejs_compat` the unenv polyfill throws
-//     "[unenv] fs.readFileSync is not implemented yet!" on the first query
-//     (signup was the first DB-backed request to hit it). Whether a bundler
-//     resolves the generated client's `workerd` entry (which imports a bare
-//     `.wasm` file that neither OpenNext's tracer nor esbuild reliably
-//     emits) is outside our control, so `createPrismaClient` overrides the
-//     generated `compilerWasm` loader via Prisma's `configOverride` hook:
-//     the compiler WASM is embedded as base64 (shipped with @prisma/client
-//     itself) and instantiated in memory — no filesystem, no bare `.wasm`
-//     import, identical behavior in Node and Workers.
+//   * The Worker build aliases the app's Prisma import to Prisma's generated
+//     `wasm.js` client entry instead of the default Node entry (which loads
+//     compiler WASM with fs.readFileSync). `configOverride` supplies both the
+//     WASM glue and bytes from Prisma's packaged JavaScript/base64 modules,
+//     and webpack enables async WASM handling; the Worker has no Node
+//     filesystem loader or bare unbundled `.wasm` dependency.
 //   * The connection string comes from `DATABASE_URL` (the POOLED Neon
 //     endpoint). Migrations/introspection use the direct (unpooled) string
 //     via `directUrl = env("DIRECT_URL")` in the schema and are run locally
@@ -92,10 +86,10 @@ function loadQueryCompilerWasmModule(): Promise<WebAssembly.Module> {
 }
 
 /**
- * Fallback WASM-bindgen glue loader, used only if a generated entry point
- * arrives without `compilerWasm.getRuntime` (e.g. the edge entry). The
- * default generated entry supplies its own relative require, which the
- * bundlers already resolve and trace.
+ * Loads Prisma's WASM-bindgen glue as a normal JavaScript module. The
+ * generated workerd entry includes a relative glue loader that is not
+ * portable through OpenNext's server bundler, so use Prisma's packaged glue
+ * module directly; the WASM bytes come from the embedded base64 module below.
  */
 async function loadQueryCompilerRuntime(): Promise<unknown> {
   const glue = (await import("@prisma/client/runtime/query_compiler_bg.postgresql.js")) as {
@@ -133,7 +127,7 @@ export function createPrismaClient(connectionString: string): AppPrismaClient {
       configOverride: (config: GeneratedClientConfig): GeneratedClientConfig => ({
         ...config,
         compilerWasm: {
-          getRuntime: config.compilerWasm?.getRuntime ?? loadQueryCompilerRuntime,
+          getRuntime: loadQueryCompilerRuntime,
           getQueryCompilerWasmModule: loadQueryCompilerWasmModule,
         },
       }),

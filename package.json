@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "build:worker": "npx opennextjs-cloudflare build",
+    "build:worker": "npx prisma generate && PRISMA_WORKER_BUILD=1 npx opennextjs-cloudflare build --dangerouslyUseUnsupportedNextVersion && node scripts/verify-prisma-worker-bundle.mjs",
     "deploy:worker": "npx wrangler deploy",
     "start": "next start",
     "lint": "next lint",

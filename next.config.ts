@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { NextConfig } from "next";
 
 // Security headers (Phase 5 hardening; CSP tightened in finalization after
@@ -44,6 +45,24 @@ const nextConfig: NextConfig = {
   // reads the standard build output) and Vercel ignores the setting; it
   // does not affect `next dev`.
   output: "standalone",
+  // OpenNext builds the app's server bundle before adapting it to workerd.
+  // In Worker builds, point the app's @prisma/client import directly at the
+  // generated WASM client entry. That entry uses Prisma's client engine
+  // (driver-adapter compatible) and never the default fs-backed Node loader.
+  // Keep the alias scoped to Worker builds; local next build/start use Node.
+  webpack(config, { isServer, nextRuntime }) {
+    if (isServer && nextRuntime !== "edge" && process.env.PRISMA_WORKER_BUILD === "1") {
+      config.resolve.alias["@prisma/client$"] = path.resolve(
+        process.cwd(),
+        "node_modules/.prisma/client/wasm.js",
+      );
+      config.experiments = {
+        ...config.experiments,
+        asyncWebAssembly: true,
+      };
+    }
+    return config;
+  },
   // ioredis is Node-only; it is loaded dynamically (lib/security/rateLimit.ts)
   // and the rate limiter falls back to in-memory counters when unavailable
   // (e.g. in the Workers runtime, where ioredis' dns/net/tls deps cannot
@@ -52,6 +71,10 @@ const nextConfig: NextConfig = {
   // it is pure JavaScript and must be bundled into the Worker — there is
   // no native engine binary to load.
   serverExternalPackages: ["ioredis"],
+  // Prisma's generated package normally stays external in Next builds. Force
+  // its app import through webpack so the Worker-only WASM alias above is
+  // applied rather than deferring resolution to Node at runtime.
+  transpilePackages: ["@prisma/client"],
   async headers() {
     return [
       {
