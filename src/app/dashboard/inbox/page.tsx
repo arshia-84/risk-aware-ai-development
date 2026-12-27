@@ -11,6 +11,7 @@ import { Inbox } from "lucide-react";
 import { auth } from "@lib/auth/nextauth";
 import { normalizeUsername } from "@lib/auth/validation";
 import {
+  listRequestsForReviewer,
   resolveActorUsername,
   type ReviewRequestRecord,
 } from "@lib/governance/reviewerRequests";
@@ -42,7 +43,15 @@ const STATUS_STYLES: Record<ReviewRequestRecord["status"], string> = {
   CANCELLED: "border-slate-600/40 bg-slate-800/40 text-slate-300",
 };
 
-function RequestRow({ request, showActions }: { request: ReviewRequestRecord; showActions: boolean }) {
+function RequestRow({
+  request,
+  showActions,
+  viewerRole,
+}: {
+  request: ReviewRequestRecord;
+  showActions: boolean;
+  viewerRole: "developer" | "security_reviewer" | "admin";
+}) {
   const requesterLabel = request.requesterUsername
     ? `@${request.requesterUsername}`
     : (request.requesterEmail ?? request.requesterId);
@@ -82,7 +91,11 @@ function RequestRow({ request, showActions }: { request: ReviewRequestRecord; sh
       )}
 
       {showActions && (
-        <InboxRequestActions requestId={request.id} reviewerUsername={request.reviewerUsername} />
+        <InboxRequestActions
+          requestId={request.id}
+          reviewerUsername={request.reviewerUsername}
+          viewerRole={viewerRole}
+        />
       )}
     </li>
   );
@@ -108,14 +121,11 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
     (await resolveActorUsername(actor, { requests: repository }).catch(() => null)) ??
     (user.username ? normalizeUsername(user.username) : null);
 
-  const pending = username
-    ? await repository.listRequests({ reviewerUsername: username, status: "PENDING" }).catch(() => [])
-    : [];
-  const history = username
-    ? await repository
-        .listRequests({ reviewerUsername: username, statuses: ["ACCEPTED", "REJECTED"] })
-        .catch(() => [])
-    : [];
+  // Phase P4: pending asks match `reviewerUsername` (they carry no reviewerId
+  // yet); answered rows match the stamped `reviewerId` so a username change
+  // never hides history.
+  const pending = await listRequestsForReviewer(repository, actor, ["PENDING"]).catch(() => []);
+  const history = await listRequestsForReviewer(repository, actor, ["ACCEPTED", "REJECTED"]).catch(() => []);
   const responses = await repository
     .listRequests({ requesterId: user.id, statuses: ["ACCEPTED", "REJECTED"] })
     .catch(() => []);
@@ -139,7 +149,10 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
           {username ? (
             <>
               Review requests addressed to <span className="font-mono text-slate-200">@{username}</span>. Accepting
-              one makes you the designated approver for that project&apos;s HIGH-risk tasks.
+              one makes you the designated approver for that project&apos;s HIGH-risk tasks
+              {user.role === "developer"
+                ? " — as a developer, tick “I agree to act as security reviewer for this project” first."
+                : "."}
             </>
           ) : (
             <>Your account has no username yet, so nobody can address a review request to you. Your sent requests and their responses are under “Your requests”.</>
@@ -182,7 +195,12 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
       ) : (
         <ul className="space-y-3">
           {visible.map((request) => (
-            <RequestRow key={request.id} request={request} showActions={tab === "pending"} />
+            <RequestRow
+              key={request.id}
+              request={request}
+              showActions={tab === "pending"}
+              viewerRole={user.role}
+            />
           ))}
         </ul>
       )}

@@ -93,7 +93,8 @@ export function SecurityReviewerFields({
         <span>
           <span className="block text-sm font-medium text-slate-100">Request another reviewer</span>
           <span className="mt-0.5 block text-[11px] text-slate-400">
-            Enter the username of a security reviewer or admin — they will get the request in their inbox.
+            Enter any existing user&apos;s username — a security reviewer, an admin, or a developer (they must opt in
+            before they can accept). They will get the request in their inbox.
           </span>
         </span>
       </label>
@@ -114,8 +115,8 @@ export function SecurityReviewerFields({
               className={inputClass}
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              The exact handle they signed up with (without the @). Must belong to a security reviewer or admin
-              account.
+              The exact handle they signed up with (without the @). A developer account must tick the opt-in
+              checkbox before accepting.
             </p>
           </div>
           <div>

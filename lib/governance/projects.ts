@@ -44,6 +44,7 @@ import {
   removeAnalyzedTasksByProject,
   type StoredTaskDetail,
 } from "./taskRegistry";
+import { parseRiskDimensions } from "../risk/dimensions";
 import { parseMitigations } from "./prismaTasks";
 
 export interface ProjectOwnerRef {
@@ -505,9 +506,12 @@ function mapPrismaTaskRow(row: PrismaTaskRowShape, fallbackProjectId: string): S
     ...(typeof row.status === "string" ? { status: row.status } : {}),
     ...(typeof row.reasoning === "string" ? { whyRisky: row.reasoning } : {}),
     ...(typeof row.failureModes === "string" ? { whatCouldGoWrong: row.failureModes } : {}),
-    ...(row.dimensions && typeof row.dimensions === "object"
-      ? { riskDimensions: row.dimensions as StoredTaskDetail["riskDimensions"] }
-      : {}),
+    // Phase P4: parse the JSON column defensively — Prisma/Neon hand back an
+    // object, but a JSON *string* must render the dimension bars too.
+    ...(() => {
+      const dimensions = parseRiskDimensions(row.dimensions);
+      return dimensions ? { riskDimensions: dimensions } : {};
+    })(),
     ...(row.createdAt !== undefined ? { createdAt: toIsoString(row.createdAt) } : {}),
   };
 }

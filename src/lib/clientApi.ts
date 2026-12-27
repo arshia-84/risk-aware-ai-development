@@ -353,10 +353,20 @@ export interface ReviewRequestClient {
   requesterUsername: string | null;
   reviewerId: string | null;
   reviewerUsername: string;
+  /** Phase P4: role of the addressed reviewer — a `developer` must opt in to accept. */
+  reviewerRole?: "developer" | "security_reviewer" | "admin" | null;
   message: string | null;
   status: "PENDING" | "ACCEPTED" | "REJECTED" | "CANCELLED";
   createdAt: string;
   respondedAt: string | null;
+}
+
+export interface CreateReviewerRequestResult {
+  request: ReviewRequestClient;
+  /** Phase P4: the addressed user's role and opt-in state (a developer must opt in first). */
+  reviewerRole?: ReviewRequestClient["reviewerRole"];
+  reviewerAvailableAsReviewer?: boolean;
+  selfDesignated?: boolean;
 }
 
 /** POST /api/projects/[id]/reviewer-request — send (or self-designate) a reviewer ask. */
@@ -365,13 +375,31 @@ export async function createReviewerRequestApi(
   input: { reviewerUsername: string; message?: string },
   options: { fetcher?: typeof fetch } = {},
 ): Promise<ReviewRequestClient> {
+  return (await createReviewerRequestFullApi(projectId, input, options)).request;
+}
+
+/** Same call, with the Phase P4 reviewer role/opt-in metadata. */
+export async function createReviewerRequestFullApi(
+  projectId: string,
+  input: { reviewerUsername: string; message?: string },
+  options: { fetcher?: typeof fetch } = {},
+): Promise<CreateReviewerRequestResult> {
   const fetcher = options.fetcher ?? globalThis.fetch;
   const response = await fetcher(`/api/projects/${encodeURIComponent(projectId)}/reviewer-request`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  const payload = (await readJsonSafe(response)) as { request?: ReviewRequestClient; error?: string; code?: string } | null;
+  const payload = (await readJsonSafe(response)) as
+    | {
+        request?: ReviewRequestClient;
+        reviewerRole?: ReviewRequestClient["reviewerRole"];
+        reviewerAvailableAsReviewer?: boolean;
+        selfDesignated?: boolean;
+        error?: string;
+        code?: string;
+      }
+    | null;
   if (!response.ok || !payload?.request) {
     throw new ApiClientError(
       payload?.error ?? `Could not send the reviewer request (HTTP ${response.status})`,
@@ -380,7 +408,12 @@ export async function createReviewerRequestApi(
       payload as Record<string, unknown> | null,
     );
   }
-  return payload.request;
+  return {
+    request: payload.request,
+    reviewerRole: payload.reviewerRole ?? payload.request.reviewerRole ?? null,
+    reviewerAvailableAsReviewer: payload.reviewerAvailableAsReviewer ?? false,
+    selfDesignated: payload.selfDesignated ?? payload.request.status === "ACCEPTED",
+  };
 }
 
 /** GET /api/reviewer-requests?status=pending — inbox rows + badge counts for the caller. */
@@ -407,16 +440,22 @@ export async function fetchReviewerRequestsApi(
   return { requests: payload.requests ?? [], pendingCount: payload.pendingCount ?? 0, badgeCount: payload.badgeCount ?? 0 };
 }
 
-/** POST /api/reviewer-requests/[id]/accept|reject|cancel. */
+/**
+ * POST /api/reviewer-requests/[id]/accept|reject|cancel.
+ *
+ * Phase P4: an accept may carry the opt-in checkbox
+ * (`body.availableAsReviewer = true`), which a developer MUST send.
+ */
 export async function respondReviewerRequestApi(
   requestId: string,
   action: "accept" | "reject" | "cancel",
-  options: { fetcher?: typeof fetch } = {},
+  options: { fetcher?: typeof fetch; body?: Record<string, unknown> } = {},
 ): Promise<ReviewRequestClient> {
   const fetcher = options.fetcher ?? globalThis.fetch;
   const response = await fetcher(`/api/reviewer-requests/${encodeURIComponent(requestId)}/${action}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
   });
   const payload = (await readJsonSafe(response)) as { request?: ReviewRequestClient; error?: string; code?: string } | null;
   if (!response.ok || !payload?.request) {
@@ -428,4 +467,57 @@ export async function respondReviewerRequestApi(
     );
   }
   return payload.request;
+}
+
+// ---------------------------------------------------------------------------
+// Phase P4: self-service profile (username + reviewer availability)
+// ---------------------------------------------------------------------------
+
+/** PUT /api/user/username — returns the stored (normalized) handle. */
+export async function updateUsernameApi(
+  username: string,
+  options: { fetcher?: typeof fetch } = {},
+): Promise<{ username: string }> {
+  const fetcher = options.fetcher ?? globalThis.fetch;
+  const response = await fetcher("/api/user/username", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username }),
+  });
+  const payload = (await readJsonSafe(response)) as
+    | { ok?: boolean; username?: string; error?: string; code?: string; issues?: string[] }
+    | null;
+  if (!response.ok || typeof payload?.username !== "string") {
+    const message =
+      payload?.error ??
+      payload?.issues?.[0] ??
+      `Could not change your username (HTTP ${response.status})`;
+    throw new ApiClientError(message, response.status, payload?.code, payload as Record<string, unknown> | null);
+  }
+  return { username: payload.username };
+}
+
+/** PATCH /api/user/availability — the "available to act as security reviewer" toggle. */
+export async function updateReviewerAvailabilityApi(
+  availableAsReviewer: boolean,
+  options: { fetcher?: typeof fetch } = {},
+): Promise<{ availableAsReviewer: boolean }> {
+  const fetcher = options.fetcher ?? globalThis.fetch;
+  const response = await fetcher("/api/user/availability", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ availableAsReviewer }),
+  });
+  const payload = (await readJsonSafe(response)) as
+    | { ok?: boolean; availableAsReviewer?: boolean; error?: string; code?: string }
+    | null;
+  if (!response.ok || typeof payload?.availableAsReviewer !== "boolean") {
+    throw new ApiClientError(
+      payload?.error ?? `Could not save your reviewer availability (HTTP ${response.status})`,
+      response.status,
+      payload?.code,
+      payload as Record<string, unknown> | null,
+    );
+  }
+  return { availableAsReviewer: payload.availableAsReviewer };
 }

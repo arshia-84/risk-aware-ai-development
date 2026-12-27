@@ -29,8 +29,8 @@ import { ProjectAuditDrawer } from "@/components/dashboard/ProjectAuditDrawer";
 import { AnalysisStatusPill, RiskBadge, StatusPill } from "@/components/dashboard/RiskBadge";
 import { HandoffPromptSection } from "@/components/handoff/HandoffPromptSection";
 import { RiskDimensionBars } from "@/components/charts/RiskDimensionBars";
-import { RiskDistributionChart } from "@/components/charts/RiskDistributionChart";
-import { RiskGauge } from "@/components/charts/RiskGauge";
+import { RiskBreakdown } from "@/components/charts/RiskBreakdown";
+import type { RiskChartTaskInput } from "@/components/charts/riskChartData";
 import type { RiskLevel } from "@lib/risk/types";
 
 // Cloudflare Workers deployment via @opennextjs/cloudflare (OpenNext, see
@@ -151,7 +151,24 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   if (!record) notFound();
 
   const isOwner = matchesOwner(record.ownerId, record.ownerEmail, { id: user.id, email: user.email ?? "" });
-  const canDecide = canApproveTasks(user.role);
+  const isApproverRole = canApproveTasks(user.role);
+
+  // Phase P2/P4: reviewer-request state for this project. When an ACCEPTED
+  // request exists, only the designated reviewer (or an admin) may decide
+  // HIGH-risk tasks — and that reviewer may be a `developer` who opted in when
+  // accepting. MEDIUM tasks keep the plain role gate.
+  const reviewerRepository = resolveReviewerRequestRepository(runtime);
+  const designatedReviewer = await findDesignatedReviewer(reviewerRepository, record.id).catch(() => null);
+  const currentUsername = user.username ?? null;
+  const isDesignatedReviewer =
+    Boolean(designatedReviewer) &&
+    (designatedReviewer!.reviewerId === user.id ||
+      (Boolean(currentUsername) &&
+        designatedReviewer!.reviewerUsername.trim().toLowerCase() === currentUsername!.trim().toLowerCase()) ||
+      (Boolean(designatedReviewer!.reviewerEmail) &&
+        designatedReviewer!.reviewerEmail!.trim().toLowerCase() === (user.email ?? "").trim().toLowerCase()));
+  // A designated developer reviewer must be able to open the project they approve.
+  const canDecide = isApproverRole || isDesignatedReviewer;
   if (!isOwner && !canDecide) notFound();
 
   const entries = await runtime.ledger.listByProject(record.id).catch(() => []);
@@ -168,23 +185,21 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   );
   const canExportAudit = canDecide || isOwner;
 
-  // Phase P2: reviewer-request state for this project. When an ACCEPTED
-  // request exists, only the designated reviewer (or an admin) may decide
-  // HIGH-risk tasks — MEDIUM tasks keep the plain role gate.
-  const reviewerRepository = resolveReviewerRequestRepository(runtime);
+  // Phase P4: map the persisted task rows onto the chart's input explicitly.
+  // `riskDimensions` is already parsed (object or JSON string) by the project
+  // repository; `RiskBreakdown` re-parses defensively and derives the gauge,
+  // the tier counts and the dimension averages from this array.
+  const chartTasks: RiskChartTaskInput[] = tasks.map((task) => ({
+    id: task.id,
+    title: task.title,
+    riskLevel: task.riskLevel,
+    riskScore: task.riskScore,
+    dimensions: task.riskDimensions ?? null,
+  }));
+
   const latestReviewRequest = await latestRequestForProject(reviewerRepository, record.id).catch(() => null);
-  const designatedReviewer = await findDesignatedReviewer(reviewerRepository, record.id).catch(() => null);
-  const currentUsername = user.username ?? null;
-  const isDesignatedReviewer =
-    Boolean(designatedReviewer) &&
-    (designatedReviewer!.reviewerId === user.id ||
-      (Boolean(currentUsername) &&
-        designatedReviewer!.reviewerUsername.trim().toLowerCase() === currentUsername!.trim().toLowerCase()) ||
-      (Boolean(designatedReviewer!.reviewerEmail) &&
-        designatedReviewer!.reviewerEmail!.trim().toLowerCase() === (user.email ?? "").trim().toLowerCase()));
   function canDecideForRisk(riskLevel: RiskLevel): boolean {
-    if (!canDecide) return false;
-    if (riskLevel !== "HIGH" || !designatedReviewer) return true;
+    if (riskLevel !== "HIGH" || !designatedReviewer) return isApproverRole;
     return user.role === "admin" || isDesignatedReviewer;
   }
 
@@ -248,27 +263,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         </span>
       </header>
 
-      <section aria-label="Risk overview" className="glass-card grid gap-6 p-5 sm:grid-cols-[auto_1fr] sm:items-center">
-        <RiskGauge score={project.highestRiskScore} label="Highest task risk" />
-        <div>
-          <h2 className="text-sm font-semibold text-white">Risk distribution</h2>
-          <div className="mt-3">
-            <RiskDistributionChart
-              counts={tasks.reduce<Partial<Record<RiskLevel, number>>>((acc, task) => {
-                acc[task.riskLevel] = (acc[task.riskLevel] ?? 0) + 1;
-                return acc;
-              }, {})}
-              title={`Risk distribution for ${project.name}`}
-              size={128}
-            />
-          </div>
-          <p className="mt-3 text-xs text-slate-500">
-            {project.highestRiskLevel
-              ? `Highest tier: ${project.highestRiskLevel} (${project.highestRiskScore}/100) across ${project.taskCount} tasks.`
-              : "No tasks analyzed yet."}
-          </p>
-        </div>
-      </section>
+      <RiskBreakdown tasks={chartTasks} projectName={project.name} />
 
       <section aria-label="Tasks" className="space-y-4">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
@@ -304,6 +299,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
                 requesterUsername: latestReviewRequest.requesterUsername,
                 reviewerId: latestReviewRequest.reviewerId,
                 reviewerUsername: latestReviewRequest.reviewerUsername,
+                reviewerRole: latestReviewRequest.reviewerRole,
                 message: latestReviewRequest.message,
                 status: latestReviewRequest.status,
                 createdAt: latestReviewRequest.createdAt,
@@ -311,7 +307,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
               }
             : null
         }
-        canSelfReview={user.role === "security_reviewer" || user.role === "admin"}
+        canSelfReview={isApproverRole}
         currentUsername={currentUsername}
         isRequester={isOwner}
       />

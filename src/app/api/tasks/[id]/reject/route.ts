@@ -1,6 +1,8 @@
 // POST /api/tasks/[id]/reject — Human Approval Gate (spec 04).
 //
-// Same authorization rules as `/approve` (`security_reviewer` or `admin`).
+// Same authorization rules as `/approve` (`security_reviewer` or `admin`, plus
+// the project's designated reviewer for HIGH-risk tasks — Phase P4 lets that
+// reviewer be a `developer` who opted in when accepting the request).
 // A rejection does not require acknowledging a mitigation: "the recommended
 // controls are missing/unsafe" is a valid reason to reject. Any mitigations that
 // *are* provided must come from the task's recommended list, and a rationale is

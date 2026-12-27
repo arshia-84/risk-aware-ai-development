@@ -14,6 +14,7 @@
 import type { NextAuthConfig } from "next-auth";
 import { getPinnedAppUrl } from "../config/appUrl";
 import { ROLES, type Role } from "./rbac";
+import { normalizeUsername } from "./validation";
 
 export const SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
 
@@ -71,13 +72,22 @@ export const authConfig = {
     authorized({ auth, request }) {
       return isAuthorizedRequest(request.nextUrl.pathname, Boolean(auth?.user));
     },
-    jwt({ token, user }) {
+    jwt({ token, user, trigger, session }) {
       if (user) {
         token.uid = user.id;
         token.role = isRole(user.role) ? user.role : "developer";
         // Phase P2: carry the unique username so server code can address
         // review requests to `@username` without a database lookup.
         token.username = typeof user.username === "string" && user.username ? user.username : null;
+      } else if (trigger === "update" && session && typeof session === "object") {
+        // Phase P4: `useSession().update({ username })` after a rename in
+        // /dashboard/settings refreshes the token so the nav and any later
+        // `@username` addressing use the new handle without a hard reload.
+        // Only the username is updatable here (role changes stay admin-only).
+        const nextUsername = (session as { username?: unknown }).username;
+        if (typeof nextUsername === "string" && nextUsername.trim()) {
+          token.username = normalizeUsername(nextUsername);
+        }
       }
       return token;
     },

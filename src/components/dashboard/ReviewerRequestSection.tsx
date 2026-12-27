@@ -7,11 +7,19 @@
 // requester cancel a PENDING ask, and — while no reviewer is pending or
 // accepted — offers the two choices: handle approvals myself (reviewer/admin
 // accounts only) or request another reviewer by username + optional message.
+//
+// Phase P4: ANY existing user can be asked. When the addressed user is a
+// developer, the status line says they must opt in (tick "I agree to act as
+// security reviewer for this project" in their inbox) before accepting.
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Send, ShieldCheck, XCircle } from "lucide-react";
-import { createReviewerRequestApi, respondReviewerRequestApi, type ReviewRequestClient } from "@/lib/clientApi";
+import {
+  createReviewerRequestFullApi,
+  respondReviewerRequestApi,
+  type ReviewRequestClient,
+} from "@/lib/clientApi";
 import { SecurityReviewerFields, type ReviewerChoice } from "./SecurityReviewerFields";
 
 export interface ReviewerRequestSectionProps {
@@ -30,9 +38,13 @@ function statusLine(request: ReviewRequestClient | null): string {
   if (!request) return "No security reviewer requested yet.";
   switch (request.status) {
     case "PENDING":
-      return `Waiting for @${request.reviewerUsername} to respond.`;
+      return request.reviewerRole === "developer"
+        ? `Waiting for @${request.reviewerUsername} to respond — as a developer they must opt in to act as this project's security reviewer.`
+        : `Waiting for @${request.reviewerUsername} to respond.`;
     case "ACCEPTED":
-      return `Accepted by @${request.reviewerUsername} — your designated security reviewer for HIGH-risk tasks.`;
+      return request.reviewerRole === "developer"
+        ? `Accepted by @${request.reviewerUsername} — developer reviewer accepted as your designated approver for HIGH-risk tasks.`
+        : `Accepted by @${request.reviewerUsername} — your designated security reviewer for HIGH-risk tasks.`;
     case "REJECTED":
       return `Rejected by @${request.reviewerUsername}. You can ask another reviewer.`;
     case "CANCELLED":
@@ -88,15 +100,18 @@ export function ReviewerRequestSection({
 
     setBusy("send");
     try {
-      const created = await createReviewerRequestApi(
+      const created = await createReviewerRequestFullApi(
         projectId,
         { reviewerUsername, ...(choice === "request" && message.trim() ? { message: message.trim() } : {}) },
         { fetcher },
       );
+      const request = created.request;
       setNotice(
-        created.status === "ACCEPTED"
+        request.status === "ACCEPTED"
           ? "You are now the designated reviewer for HIGH-risk tasks in this project."
-          : `Request sent to @${created.reviewerUsername}. They will see it in their inbox.`,
+          : created.reviewerRole === "developer"
+            ? `Request sent to @${request.reviewerUsername}. They are a developer, so they must tick the opt-in checkbox before accepting.`
+            : `Request sent to @${request.reviewerUsername}. They will see it in their inbox.`,
       );
       setUsername("");
       setMessage("");

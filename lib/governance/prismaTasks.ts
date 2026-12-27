@@ -14,6 +14,7 @@
 import type { Actor } from "../auth/actor";
 import { normalizeRole } from "../auth/rbac";
 import type { PrismaLikeClient } from "../audit/prismaStore";
+import { parseRiskDimensions } from "../risk/dimensions";
 import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
 import {
   findAnalyzedGovernanceTask,
@@ -148,11 +149,13 @@ export function createPrismaTaskRepository(
         ...(detail?.blastRadius ? { blastRadius: detail.blastRadius } : {}),
         ...(detail?.blastRadiusScore !== undefined ? { blastRadiusScore: detail.blastRadiusScore } : {}),
         ...(detail?.affectedLayers ? { affectedLayers: [...detail.affectedLayers] } : {}),
-        ...(row.dimensions && typeof row.dimensions === "object"
-          ? { riskDimensions: row.dimensions as RiskDimensions }
-          : detail?.riskDimensions
-            ? { riskDimensions: { ...detail.riskDimensions } }
-            : {}),
+        ...(() => {
+          // Phase P4: accept both shapes (Json object and JSON string) so a task
+          // loaded straight from the database keeps its dimension breakdown.
+          const dimensions: RiskDimensions | null = parseRiskDimensions(row.dimensions);
+          if (dimensions) return { riskDimensions: dimensions };
+          return detail?.riskDimensions ? { riskDimensions: { ...detail.riskDimensions } } : {};
+        })(),
         ...(detail?.recommendedAction ? { recommendedAction: detail.recommendedAction } : {}),
         ...(detail?.potentialConsequences ? { potentialConsequences: [...detail.potentialConsequences] } : {}),
         ...(detail?.domain ? { domain: detail.domain } : {}),

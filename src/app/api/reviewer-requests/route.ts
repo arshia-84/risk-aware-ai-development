@@ -2,7 +2,9 @@
 //
 // Query: ?status=pending|accepted|rejected|cancelled|history|all (default
 // pending). "Current user only": inbox rows are the requests addressed to the
-// caller's username; `?box=sent` switches to requests the caller sent.
+// caller — pending ones by `reviewerUsername`, answered ones by `reviewerId`
+// (so renaming a user keeps their history); `?box=sent` switches to requests
+// the caller sent.
 // `history` = ACCEPTED + REJECTED addressed to the caller. The response also
 // carries badge counts (pending asks + unread accept/reject responses) used
 // by the account-header Inbox badge.
@@ -11,7 +13,7 @@ import { NextResponse } from "next/server";
 import { resolveActor } from "@lib/auth/actor";
 import {
   isReviewRequestStatus,
-  resolveActorUsername,
+  listRequestsForReviewer,
   reviewerInboxCounts,
   type ReviewRequestStatus,
 } from "@lib/governance/reviewerRequests";
@@ -58,10 +60,10 @@ export async function GET(request: Request) {
     if (box === "sent") {
       requests = await repository.listRequests({ requesterId: actor.actor.id, statuses: statuses ?? undefined });
     } else {
-      const username = counts?.username ?? (await resolveActorUsername(actor.actor, { requests: repository }));
-      requests = username
-        ? await repository.listRequests({ reviewerUsername: username, statuses: statuses ?? undefined })
-        : [];
+      // Phase P4: answered rows are matched by the stamped `reviewerId` (so a
+      // username change never hides them); pending rows still match the
+      // `reviewerUsername` snapshot, which is all they have.
+      requests = await listRequestsForReviewer(repository, actor.actor, statuses ?? ["PENDING"]);
     }
 
     return NextResponse.json(

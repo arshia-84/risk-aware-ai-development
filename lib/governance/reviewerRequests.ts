@@ -44,6 +44,11 @@ export interface ReviewRequestRecord {
   reviewerId: string | null;
   reviewerUsername: string;
   reviewerEmail: string | null;
+  /**
+   * Phase P4: role of the addressed reviewer when known. A `developer` may be
+   * requested too — they must opt in (`User.availableAsReviewer`) to accept.
+   */
+  reviewerRole: Role | null;
   message: string | null;
   status: ReviewRequestStatus;
   createdAt: string;
@@ -56,6 +61,11 @@ export interface ReviewerUserRef {
   username: string | null;
   name?: string | null;
   role: Role;
+  /**
+   * Phase P4: `User.availableAsReviewer`. Security reviewers/admins can always
+   * act as the designated reviewer; a developer needs this explicit opt-in.
+   */
+  availableAsReviewer?: boolean;
 }
 
 export interface ReviewProjectRef {
@@ -87,6 +97,12 @@ export interface CreateReviewRequestData {
   status?: ReviewRequestStatus;
   reviewerId?: string | null;
   respondedAt?: string | null;
+  /**
+   * Phase P4: role of the addressed reviewer, stored only by repositories that
+   * keep it locally (the database derives it from the `ReviewRequest.reviewer`
+   * relation). Lets the UI say "developer reviewer accepted".
+   */
+  reviewerRole?: Role | null;
 }
 
 export interface ListReviewRequestsFilter {
@@ -128,6 +144,12 @@ export interface ReviewerRequestRepository {
 export interface ReviewerRequestDeps {
   requests: ReviewerRequestRepository;
   now?: () => Date;
+  /**
+   * Phase P4: persists `User.availableAsReviewer = true` when a reviewer
+   * accepts after ticking the opt-in checkbox (a developer MUST tick it).
+   * Best-effort: a failure never fails the accept itself.
+   */
+  setUserAvailableAsReviewer?: (userId: string, available: boolean) => Promise<unknown>;
 }
 
 export type ReviewerRequestOutcome<T> =
@@ -163,10 +185,32 @@ async function notifyBestEffort(deps: ReviewerRequestDeps, data: Parameters<Revi
   }
 }
 
+/**
+ * Phase P4: records the reviewer opt-in. Optional dependency, so a missing
+ * profile store (no database) never blocks an accept — the accepted request
+ * itself is the authoritative consent for that project either way.
+ */
+async function setAvailabilityBestEffort(deps: ReviewerRequestDeps, userId: string, available: boolean): Promise<void> {
+  if (!deps.setUserAvailableAsReviewer) return;
+  try {
+    await deps.setUserAvailableAsReviewer(userId, available);
+  } catch {
+    // Best-effort: the accept stands even if the flag could not be written.
+  }
+}
+
 export async function createReviewRequest(
   input: { actor: Actor; projectId: string; reviewerUsername: string; message?: string | null },
   deps: ReviewerRequestDeps,
-): Promise<ReviewerRequestOutcome<{ request: ReviewRequestRecord; selfDesignated: boolean }>> {
+): Promise<
+  ReviewerRequestOutcome<{
+    request: ReviewRequestRecord;
+    selfDesignated: boolean;
+    /** Phase P4: role of the addressed user (the UI explains the opt-in for developers). */
+    reviewerRole: Role;
+    reviewerAvailableAsReviewer: boolean;
+  }>
+> {
   const now = deps.now ?? (() => new Date());
   const reviewerUsername = normalizeUsername(input.reviewerUsername ?? "");
   const message = input.message?.trim() ? input.message.trim() : null;
@@ -196,22 +240,21 @@ export async function createReviewRequest(
       `No user named "@${reviewerUsername}" exists. Ask them for the exact username they signed up with.`,
     );
   }
-  if (reviewer.role !== "security_reviewer" && reviewer.role !== "admin") {
-    return failure(
-      403,
-      "REVIEWER_ROLE_REQUIRED",
-      `"@${reviewerUsername}" is a ${reviewer.role}, not a security reviewer or admin — only a security reviewer or admin can be requested as approver.`,
-    );
-  }
+  // Phase P4: any existing user may be asked. Security reviewers and admins can
+  // accept right away; a developer must tick the opt-in checkbox ("I agree to
+  // act as security reviewer for this project") before they can accept.
 
   const actorUser = await deps.requests.findUserByEmail(input.actor.email).catch(() => null);
   const requesterUsername = actorUsernameOf(input.actor, actorUser);
   const selfDesignated = Boolean(requesterUsername) && requesterUsername === reviewerUsername;
+  // Naming yourself skips the request/accept round-trip, so it stays limited to
+  // the review roles: a developer opts in by accepting a request that was
+  // addressed to them (with the explicit checkbox), not by self-approving.
   if (selfDesignated && input.actor.role !== "security_reviewer" && input.actor.role !== "admin") {
     return failure(
       403,
       "REVIEWER_ROLE_REQUIRED",
-      "Only a security reviewer or admin can handle approvals themselves — request another reviewer instead.",
+      "Only a security reviewer or admin can handle approvals themselves — ask another reviewer to review this project.",
     );
   }
 
@@ -243,6 +286,7 @@ export async function createReviewRequest(
     requesterEmail: input.actor.email,
     reviewerUsername,
     message,
+    reviewerRole: reviewer.role,
     ...(selfDesignated ? { status: "ACCEPTED" as const, reviewerId: input.actor.id, respondedAt } : {}),
   });
 
@@ -256,29 +300,45 @@ export async function createReviewRequest(
     });
   }
 
-  return { ok: true, value: { request, selfDesignated } };
+  return {
+    ok: true,
+    value: {
+      request,
+      selfDesignated,
+      reviewerRole: reviewer.role,
+      reviewerAvailableAsReviewer: reviewer.availableAsReviewer === true,
+    },
+  };
 }
 
 export async function respondToReviewRequest(
-  input: { actor: Actor; requestId: string; decision: "ACCEPTED" | "REJECTED" },
+  input: { actor: Actor; requestId: string; decision: "ACCEPTED" | "REJECTED"; optIn?: boolean },
   deps: ReviewerRequestDeps,
-): Promise<ReviewerRequestOutcome<{ request: ReviewRequestRecord }>> {
+): Promise<ReviewerRequestOutcome<{ request: ReviewRequestRecord; reviewerOptedIn: boolean }>> {
   const now = deps.now ?? (() => new Date());
   const request = await deps.requests.findRequestById(input.requestId).catch(() => null);
   if (!request) {
     return failure(404, "REVIEW_REQUEST_NOT_FOUND", `Review request "${input.requestId}" was not found.`);
   }
 
-  if (input.actor.role !== "security_reviewer" && input.actor.role !== "admin") {
-    return failure(403, "FORBIDDEN", "Only the addressed security reviewer or an admin can respond to a review request.");
+  // Phase P4: any role may respond — but only the user the request is
+  // addressed to. Matching prefers the stamped `reviewerId` and falls back to
+  // the historical `reviewerUsername` snapshot.
+  const actorUsername = await resolveActorUsername(input.actor, deps);
+  const addressedById = Boolean(request.reviewerId) && request.reviewerId === input.actor.id;
+  const addressedByUsername =
+    Boolean(actorUsername) && actorUsername === normalizeUsername(request.reviewerUsername);
+  if (!addressedById && !addressedByUsername) {
+    return failure(403, "FORBIDDEN", `This review request is addressed to @${request.reviewerUsername}, not to you.`);
   }
 
-  const actorUsername = await resolveActorUsername(input.actor, deps);
-  const addressed =
-    (Boolean(actorUsername) && actorUsername === normalizeUsername(request.reviewerUsername)) ||
-    (Boolean(request.reviewerId) && request.reviewerId === input.actor.id);
-  if (!addressed) {
-    return failure(403, "FORBIDDEN", `This review request is addressed to @${request.reviewerUsername}, not to you.`);
+  const optedIn = input.optIn === true;
+  if (input.decision === "ACCEPTED" && input.actor.role === "developer" && !optedIn) {
+    return failure(
+      403,
+      "REVIEWER_OPT_IN_REQUIRED",
+      "A developer must tick “I agree to act as security reviewer for this project” before accepting a review request.",
+    );
   }
 
   if (request.status !== "PENDING") {
@@ -293,6 +353,8 @@ export async function respondToReviewRequest(
       respondedAt,
     })) ?? { ...request, status: input.decision, reviewerId: input.actor.id, respondedAt };
 
+  const reviewerOptedIn = input.decision === "ACCEPTED" && optedIn;
+
   if (input.decision === "ACCEPTED") {
     // One designated approver at a time: any other still-pending ask for the
     // same project is cancelled when this one is accepted.
@@ -304,6 +366,8 @@ export async function respondToReviewRequest(
         await deps.requests.updateRequest(other.id, { status: "CANCELLED", respondedAt }).catch(() => null);
       }
     }
+    // Phase P4: ticking the opt-in checkbox persists `availableAsReviewer`.
+    if (optedIn) await setAvailabilityBestEffort(deps, input.actor.id, true);
   }
 
   await notifyBestEffort(deps, {
@@ -317,7 +381,7 @@ export async function respondToReviewRequest(
         : `@${request.reviewerUsername} declined to review "${request.projectName ?? request.projectId}".`,
   });
 
-  return { ok: true, value: { request: updated } };
+  return { ok: true, value: { request: updated, reviewerOptedIn } };
 }
 
 export async function cancelReviewRequest(
@@ -386,6 +450,41 @@ export async function latestRequestForProject(
   return [...all].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
 }
 
+/**
+ * Phase P4: inbox rows addressed to one actor.
+ *
+ * A PENDING request has no `reviewerId` yet, so it can only be matched by the
+ * `reviewerUsername` snapshot. Answered rows DO carry `reviewerId`, so they are
+ * matched by id first — renaming a user therefore never loses their history
+ * (`reviewerUsername` stays as the historical, immutable snapshot).
+ */
+export async function listRequestsForReviewer(
+  repo: ReviewerRequestRepository,
+  actor: Actor,
+  statuses: readonly ReviewRequestStatus[],
+): Promise<ReviewRequestRecord[]> {
+  const wantsPendingish = statuses.some((status) => status === "PENDING" || status === "CANCELLED");
+  const wantsAnswered = statuses.some((status) => status === "ACCEPTED" || status === "REJECTED");
+  const rows = new Map<string, ReviewRequestRecord>();
+
+  if (wantsPendingish) {
+    const username = await resolveActorUsername(actor, { requests: repo }).catch(() => actor.username ?? null);
+    if (username) {
+      for (const row of await repo.listRequests({ reviewerUsername: username, statuses }).catch(() => [])) {
+        rows.set(row.id, row);
+      }
+    }
+  }
+  if (wantsAnswered) {
+    for (const row of await repo.listRequests({ reviewerId: actor.id, statuses }).catch(() => [])) {
+      rows.set(row.id, row);
+    }
+  }
+  return [...rows.values()].sort((a, b) =>
+    String(b.respondedAt ?? b.createdAt).localeCompare(String(a.respondedAt ?? a.createdAt)),
+  );
+}
+
 export interface ReviewerInboxCounts {
   username: string | null;
   pendingForMe: number;
@@ -421,7 +520,9 @@ export function describeReviewerStatus(request: ReviewRequestRecord | null): str
     case "PENDING":
       return `Waiting for @${request.reviewerUsername} to respond.`;
     case "ACCEPTED":
-      return `Accepted by @${request.reviewerUsername} — your designated security reviewer.`;
+      return request.reviewerRole === "developer"
+        ? `Accepted by @${request.reviewerUsername} — developer reviewer accepted as the designated approver for this project.`
+        : `Accepted by @${request.reviewerUsername} — your designated security reviewer.`;
     case "REJECTED":
       return `Rejected by @${request.reviewerUsername}. You can ask another reviewer below.`;
     case "CANCELLED":
@@ -452,7 +553,8 @@ export interface ReviewerPrismaLikeClient {
 const REQUEST_INCLUDE = {
   project: { select: { name: true } },
   requester: { select: { id: true, email: true, username: true, name: true } },
-  reviewer: { select: { id: true, email: true, username: true, name: true } },
+  // Phase P4: `role` lets the UI say "developer reviewer accepted".
+  reviewer: { select: { id: true, email: true, username: true, name: true, role: true } },
 } as const;
 
 function toIso(value: unknown): string | null {
@@ -463,7 +565,14 @@ function toIso(value: unknown): string | null {
 
 function parseUserRow(row: unknown): ReviewerUserRef | null {
   if (!row || typeof row !== "object") return null;
-  const data = row as { id?: unknown; email?: unknown; username?: unknown; name?: unknown; role?: unknown };
+  const data = row as {
+    id?: unknown;
+    email?: unknown;
+    username?: unknown;
+    name?: unknown;
+    role?: unknown;
+    availableAsReviewer?: unknown;
+  };
   const role = normalizeRole(data.role);
   if (typeof data.id !== "string" || typeof data.email !== "string" || !role) return null;
   return {
@@ -472,6 +581,8 @@ function parseUserRow(row: unknown): ReviewerUserRef | null {
     username: typeof data.username === "string" ? normalizeUsername(data.username) : null,
     ...(typeof data.name === "string" ? { name: data.name } : {}),
     role,
+    // Phase P4 (absent on pre-P4 fake clients / rows: treated as "not opted in").
+    availableAsReviewer: data.availableAsReviewer === true,
   };
 }
 
@@ -481,7 +592,7 @@ function parseRequestRow(row: unknown): ReviewRequestRecord | null {
   if (typeof data.id !== "string" || typeof data.projectId !== "string" || typeof data.requesterId !== "string") return null;
   const project = (data.project ?? null) as { name?: unknown } | null;
   const requester = (data.requester ?? null) as { username?: unknown; email?: unknown } | null;
-  const reviewer = (data.reviewer ?? null) as { email?: unknown } | null;
+  const reviewer = (data.reviewer ?? null) as { email?: unknown; role?: unknown } | null;
   const status = isReviewRequestStatus(data.status) ? data.status : "PENDING";
   return {
     id: data.id,
@@ -493,6 +604,7 @@ function parseRequestRow(row: unknown): ReviewRequestRecord | null {
     reviewerId: typeof data.reviewerId === "string" ? data.reviewerId : null,
     reviewerUsername: typeof data.reviewerUsername === "string" ? data.reviewerUsername : "",
     reviewerEmail: typeof reviewer?.email === "string" ? reviewer.email : null,
+    reviewerRole: normalizeRole(reviewer?.role),
     message: typeof data.message === "string" ? data.message : null,
     status,
     createdAt: toIso(data.createdAt) ?? new Date(0).toISOString(),
@@ -556,6 +668,9 @@ export function createPrismaReviewerRequestRepository(client: ReviewerPrismaLike
         ...parsed,
         requesterUsername: parsed.requesterUsername ?? data.requesterUsername ?? null,
         requesterEmail: parsed.requesterEmail ?? data.requesterEmail ?? null,
+        // The relation is empty until someone responds; the caller already
+        // resolved the addressed user's role, so keep it for the UI note.
+        reviewerRole: parsed.reviewerRole ?? data.reviewerRole ?? null,
       };
     },
 
@@ -728,6 +843,7 @@ export function createLocalReviewerRequestRepository(
         reviewerId: data.reviewerId ?? null,
         reviewerUsername: data.reviewerUsername,
         reviewerEmail: null,
+        reviewerRole: data.reviewerRole ?? null,
         message: data.message ?? null,
         status: data.status ?? "PENDING",
         createdAt: new Date().toISOString(),

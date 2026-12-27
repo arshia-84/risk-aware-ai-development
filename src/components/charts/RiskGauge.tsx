@@ -3,13 +3,11 @@
 
 import React from "react";
 import { RISK_COLORS } from "./RiskDistributionChart";
-import type { RiskLevel } from "@lib/risk/types";
+import { tierForScore } from "./riskChartData";
 
-export function tierForScore(score: number): RiskLevel {
-  if (score >= 70) return "HIGH";
-  if (score >= 40) return "MEDIUM";
-  return "LOW";
-}
+// Phase P4: score→tier boundaries live in ./riskChartData (shared with the
+// distribution legend); re-exported here so existing imports keep working.
+export { tierForScore };
 
 export function RiskGauge({
   score,

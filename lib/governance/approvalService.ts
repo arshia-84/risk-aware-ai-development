@@ -3,7 +3,10 @@
 //
 // Guarantees enforced here, in order, before anything is persisted:
 //   1. the actor is resolved against the authoritative store (unknown → deny);
-//   2. RBAC: only `security_reviewer` / `admin` may decide on gated tasks;
+//   2. RBAC: `security_reviewer` / `admin` may decide on gated tasks, and the
+//      project's designated reviewer may decide HIGH-risk tasks even when their
+//      role is `developer` (Phase P4 — they opted in when accepting the
+//      reviewer request);
 //   3. the task exists and is actually gated (HIGH, or MEDIUM for peer review);
 //   4. approvals acknowledge at least one *recommended* mitigation;
 //   5. an immutable, hash-chained `ApprovalAuditLog` entry is appended.
@@ -17,7 +20,7 @@ import { verifyChain, type ChainVerification } from "../audit/hashChain";
 import type { AuditDecision, AuditEntry, AuditEntryDraft, AuditRiskSnapshot } from "../audit/types";
 import type { Actor } from "../auth/actor";
 import { authorizeApproval } from "../auth/rbac";
-import type { GovernanceTask, GovernanceTaskRepository } from "./tasks";
+import type { GovernanceTask, GovernanceTaskRepository, ResolvedActor } from "./tasks";
 
 export const MIN_RATIONALE_LENGTH = 5;
 export const MAX_RATIONALE_LENGTH = 2_000;
@@ -173,6 +176,22 @@ function validateRationale(rationale: string, decision: AuditDecision): { ok: tr
   return { ok: true, rationale: trimmed.slice(0, MAX_RATIONALE_LENGTH) };
 }
 
+/** True when `resolved` is the project's designated approver (id, handle, or email). */
+function matchesDesignatedReviewer(
+  resolved: ResolvedActor,
+  designated: DesignatedReviewer,
+): boolean {
+  const matchesId = Boolean(designated.reviewerId) && designated.reviewerId === resolved.id;
+  const matchesUsername =
+    Boolean(designated.reviewerUsername) &&
+    Boolean(resolved.username) &&
+    designated.reviewerUsername.trim().toLowerCase() === String(resolved.username).trim().toLowerCase();
+  const matchesEmail =
+    Boolean(designated.reviewerEmail) &&
+    designated.reviewerEmail!.trim().toLowerCase() === resolved.email.trim().toLowerCase();
+  return matchesId || matchesUsername || matchesEmail;
+}
+
 export async function recordDecision(input: ApprovalInput, deps: ApprovalDeps): Promise<ApprovalOutcome> {
   const now = deps.now ?? (() => new Date());
   const newEntryId = deps.newEntryId ?? (() => createEntryId(now()));
@@ -183,9 +202,6 @@ export async function recordDecision(input: ApprovalInput, deps: ApprovalDeps): 
   }
 
   const authorization = authorizeApproval(resolved.role);
-  if (!authorization.allowed) {
-    return failure(403, "FORBIDDEN", authorization.reason, { requiredRoles: authorization.requiredRoles, role: resolved.role });
-  }
 
   const task = await deps.tasks.findTask(input.taskId);
   if (!task) {
@@ -195,30 +211,32 @@ export async function recordDecision(input: ApprovalInput, deps: ApprovalDeps): 
     return failure(409, "TASK_NOT_GATED", "LOW-risk tasks are never gated and do not require an approval decision.");
   }
 
-  // Phase P2: a project with an ACCEPTED reviewer request has ONE designated
-  // approver for HIGH-risk tasks. Admins always bypass; the designated
-  // reviewer matches by user id, username, or email. Without an accepted
-  // request the RBAC check above is the whole gate (unchanged behaviour).
-  if (task.riskLevel === "HIGH" && task.projectId && deps.findDesignatedReviewer && resolved.role !== "admin") {
-    const designated = await deps.findDesignatedReviewer(task.projectId).catch(() => null);
-    if (designated) {
-      const matchesId = Boolean(designated.reviewerId) && designated.reviewerId === resolved.id;
-      const matchesUsername =
-        Boolean(designated.reviewerUsername) &&
-        Boolean(resolved.username) &&
-        designated.reviewerUsername.trim().toLowerCase() === String(resolved.username).trim().toLowerCase();
-      const matchesEmail =
-        Boolean(designated.reviewerEmail) &&
-        designated.reviewerEmail!.trim().toLowerCase() === resolved.email.trim().toLowerCase();
-      if (!matchesId && !matchesUsername && !matchesEmail) {
-        return failure(
-          403,
-          "NOT_DESIGNATED_REVIEWER",
-          `Only the designated security reviewer (@${designated.reviewerUsername}) or an admin may approve HIGH-risk tasks in this project.`,
-          { designatedReviewerUsername: designated.reviewerUsername, role: resolved.role },
-        );
-      }
-    }
+  // Phase P2/P4: a project with an ACCEPTED reviewer request has ONE
+  // designated approver for HIGH-risk tasks. Admins always bypass; the
+  // designated reviewer matches by user id, username, or email. Phase P4 lets
+  // that designated reviewer decide even when their role is `developer` (they
+  // opted in when accepting the request) — every other role still needs the
+  // RBAC role above, and a non-designated user keeps 403 NOT_DESIGNATED_REVIEWER.
+  // Without an accepted request the RBAC check is the whole gate (unchanged).
+  let designated: DesignatedReviewer | null = null;
+  if (task.riskLevel === "HIGH" && task.projectId && deps.findDesignatedReviewer) {
+    designated = await deps.findDesignatedReviewer(task.projectId).catch(() => null);
+  }
+  const isDesignatedApprover = designated ? matchesDesignatedReviewer(resolved, designated) : false;
+
+  if (designated && resolved.role !== "admin" && !isDesignatedApprover) {
+    return failure(
+      403,
+      "NOT_DESIGNATED_REVIEWER",
+      `Only the designated security reviewer (@${designated.reviewerUsername}) or an admin may approve HIGH-risk tasks in this project.`,
+      { designatedReviewerUsername: designated.reviewerUsername, role: resolved.role },
+    );
+  }
+
+  // Role gate. A developer is allowed only as this project's designated
+  // reviewer (the branch above already returned when they are not).
+  if (!authorization.allowed && !isDesignatedApprover) {
+    return failure(403, "FORBIDDEN", authorization.reason, { requiredRoles: authorization.requiredRoles, role: resolved.role });
   }
 
   const mitigations = validateMitigations(task, input.selectedMitigations ?? [], {

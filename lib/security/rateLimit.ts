@@ -29,12 +29,20 @@
 //   RATE_LIMIT_AUDIT_PER_MINUTE=120          GET  /api/projects/[id]/audit
 //   RATE_LIMIT_AUTH_PER_MINUTE=30            POST /api/auth/signup, /api/auth/callback/credentials
 //   RATE_LIMIT_REVIEWER_REQUEST_PER_MINUTE=5 POST /api/projects/[id]/reviewer-request (per project)
+//   RATE_LIMIT_USERNAME_PER_HOUR=5           PUT /api/user/username (per user, 1-hour window)
 //   RATE_LIMIT_TRUST_PROXY_HEADERS=true      honour X-Forwarded-For
 
 import { NextResponse } from "next/server";
 import { loadNodeBuiltin, safeCwd } from "../nodeBuiltins";
 
-export type RateLimitBucket = "analyze" | "analyze-stream" | "tasks" | "audit" | "auth" | "reviewer-request";
+export type RateLimitBucket =
+  | "analyze"
+  | "analyze-stream"
+  | "tasks"
+  | "audit"
+  | "auth"
+  | "reviewer-request"
+  | "username";
 
 export type RateLimitStoreKind = "memory" | "redis" | "redis-fallback-memory" | "disabled";
 
@@ -42,8 +50,11 @@ export interface RateLimitConfig {
   enabled: boolean;
   store: "memory" | "redis";
   trustProxyHeaders: boolean;
+  /** Default window (RATE_LIMIT_WINDOW_SECONDS) used by most buckets. */
   windowMs: number;
   limits: Record<RateLimitBucket, number>;
+  /** Per-bucket windows: `username` is limited per HOUR, everything else per `windowMs`. */
+  windowsMs: Record<RateLimitBucket, number>;
 }
 
 export interface RateLimitResult {
@@ -66,6 +77,19 @@ export const RATE_LIMIT_DEFAULTS: Record<RateLimitBucket, number> = {
   // Phase P2: POST /api/projects/[id]/reviewer-request is limited per project
   // (keySuffix = project id), 5/min by default.
   "reviewer-request": 5,
+  // Phase P4: PUT /api/user/username, 5 changes per hour per user.
+  username: 5,
+};
+
+/** Window length per bucket, before env overrides (ms). */
+export const RATE_LIMIT_WINDOWS_MS: Record<RateLimitBucket, number> = {
+  analyze: 60_000,
+  "analyze-stream": 60_000,
+  tasks: 60_000,
+  audit: 60_000,
+  auth: 60_000,
+  "reviewer-request": 60_000,
+  username: 3_600_000,
 };
 
 const REDIS_TIMEOUT_MS = 500;
@@ -84,11 +108,12 @@ function parseBoolean(value: string | undefined): boolean {
 export function getRateLimitConfig(env: NodeJS.ProcessEnv = process.env): RateLimitConfig {
   const enabled = (env.RATE_LIMIT_ENABLED ?? "").trim().toLowerCase() !== "false";
   const store = (env.RATE_LIMIT_STORE ?? "memory").trim().toLowerCase() === "redis" ? "redis" : "memory";
+  const windowMs = parsePositiveInt(env.RATE_LIMIT_WINDOW_SECONDS, 60, 3600) * 1000;
   return {
     enabled,
     store,
     trustProxyHeaders: parseBoolean(env.RATE_LIMIT_TRUST_PROXY_HEADERS),
-    windowMs: parsePositiveInt(env.RATE_LIMIT_WINDOW_SECONDS, 60, 3600) * 1000,
+    windowMs,
     limits: {
       analyze: parsePositiveInt(env.RATE_LIMIT_ANALYZE_PER_MINUTE, RATE_LIMIT_DEFAULTS.analyze, 100_000),
       "analyze-stream": parsePositiveInt(
@@ -104,6 +129,18 @@ export function getRateLimitConfig(env: NodeJS.ProcessEnv = process.env): RateLi
         RATE_LIMIT_DEFAULTS["reviewer-request"],
         100_000,
       ),
+      username: parsePositiveInt(env.RATE_LIMIT_USERNAME_PER_HOUR, RATE_LIMIT_DEFAULTS.username, 100_000),
+    },
+    // Only `username` has a non-default window (per hour); the rest follow the
+    // configured fixed window.
+    windowsMs: {
+      analyze: windowMs,
+      "analyze-stream": windowMs,
+      tasks: windowMs,
+      audit: windowMs,
+      auth: windowMs,
+      "reviewer-request": windowMs,
+      username: parsePositiveInt(env.RATE_LIMIT_USERNAME_WINDOW_SECONDS, RATE_LIMIT_WINDOWS_MS.username / 1000, 86_400) * 1000,
     },
   };
 }
@@ -337,6 +374,8 @@ export async function checkRateLimit(
 ): Promise<RateLimitResult> {
   const config = getRateLimitConfig(env);
   const limit = config.limits[bucket];
+  // Phase P4: per-bucket window (username changes are limited per hour).
+  const windowMs = config.windowsMs[bucket] ?? config.windowMs;
   const now = Date.now();
 
   if (!config.enabled) {
@@ -345,7 +384,7 @@ export async function checkRateLimit(
       bucket,
       limit,
       remaining: limit,
-      resetAt: now + config.windowMs,
+      resetAt: now + windowMs,
       retryAfterSeconds: 0,
       store: "disabled",
     };
@@ -360,24 +399,24 @@ export async function checkRateLimit(
     const redisUrl = env.REDIS_URL?.trim();
     if (redisUrl) {
       try {
-        return await checkRedis(key, bucket, limit, config.windowMs, redisUrl);
+        return await checkRedis(key, bucket, limit, windowMs, redisUrl);
       } catch (error) {
         // Fail open to the local counter, but never silently: surface it.
         console.warn(
           `[rate-limit] redis store unavailable (${error instanceof Error ? error.message : String(error)}); falling back to in-memory counter for bucket "${bucket}".`,
         );
         await dropRedisClient();
-        const fallback = checkMemory(key, limit, config.windowMs, now);
+        const fallback = checkMemory(key, limit, windowMs, now);
         return { ...fallback, bucket, store: "redis-fallback-memory" };
       }
     }
     // redis requested but not configured: same documented fallback.
     console.warn(`[rate-limit] RATE_LIMIT_STORE=redis but REDIS_URL is not set; using in-memory counter for bucket "${bucket}".`);
-    const fallback = checkMemory(key, limit, config.windowMs, now);
+    const fallback = checkMemory(key, limit, windowMs, now);
     return { ...fallback, bucket, store: "redis-fallback-memory" };
   }
 
-  const result = checkMemory(key, limit, config.windowMs, now);
+  const result = checkMemory(key, limit, windowMs, now);
   return { ...result, bucket };
 }
 

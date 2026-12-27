@@ -1,0 +1,21 @@
+-- Phase P4: developer opt-in as security reviewer.
+--
+--   * `User.availableAsReviewer` — explicit consent flag for a developer who
+--     wants to act as a project's designated security reviewer. Security
+--     reviewers and admins can always act; a developer must tick the opt-in
+--     checkbox when accepting a reviewer request (and may toggle the flag from
+--     /dashboard/settings).
+--
+-- Additive and backwards compatible: every existing row defaults to `false`,
+-- so no User data is rewritten and no request/approval behaviour changes until
+-- someone opts in.
+--
+-- Hand-authored following Prisma's generated-SQL conventions (this sandbox
+-- cannot download the schema-engine binary — see PHASE_6_NOTES.md §5).
+-- Verify on a throwaway Postgres before production use:
+--   npx prisma migrate deploy
+--   npx prisma migrate diff --from-local-migrations prisma/migrations \
+--     --to-schema-datamodel prisma/schema.prisma --script   (expect empty output)
+
+-- AlterTable
+ALTER TABLE "User" ADD COLUMN "availableAsReviewer" BOOLEAN NOT NULL DEFAULT false;

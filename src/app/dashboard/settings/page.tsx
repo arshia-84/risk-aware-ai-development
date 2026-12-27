@@ -1,4 +1,5 @@
-// /dashboard/settings (Phase P3): account summary + AI provider (BYOK) status.
+// /dashboard/settings (Phase P3, extended in P4): account summary, editable
+// username, security-reviewer availability, and AI provider (BYOK) status.
 // API keys are never entered in the browser or stored in the database — they
 // are server environment variables managed by whoever deployed the app. This
 // page only reports (secret-free) which provider/model is active and whether
@@ -10,6 +11,9 @@ import { redirect } from "next/navigation";
 import { KeyRound, ShieldCheck, UserRound } from "lucide-react";
 import { getAiStatus } from "@lib/ai/provider";
 import { auth } from "@lib/auth/nextauth";
+import { getUserProfileStore } from "@lib/auth/userProfile";
+import { ReviewerAvailabilityToggle } from "@/components/dashboard/ReviewerAvailabilityToggle";
+import { UsernameForm } from "@/components/dashboard/UsernameForm";
 
 export const metadata = { title: "Settings · Risk-Aware AI Development" };
 
@@ -45,6 +49,12 @@ export default async function SettingsPage() {
   const ai = getAiStatus();
   const providerEnv = ENV_BY_PROVIDER[ai.provider] ?? ENV_BY_PROVIDER.kaya;
 
+  // Phase P4: `User.availableAsReviewer` (false when there is no database —
+  // nobody can sign in without one, so this is never a wrong answer).
+  const profileStore = await getUserProfileStore().catch(() => null);
+  const profile = profileStore && user.id ? await profileStore.findById(user.id).catch(() => null) : null;
+  const username = profile?.username ?? user.username ?? null;
+
   return (
     <main className="relative mx-auto max-w-3xl space-y-6 px-4 py-10 sm:px-6">
       <header>
@@ -64,10 +74,17 @@ export default async function SettingsPage() {
           <Row label="Email">
             <span className="font-mono">{user.email}</span>
           </Row>
-          <Row label="Username">{user.username ? <span className="font-mono">@{user.username}</span> : "—"}</Row>
+          <Row label="Username">{username ? <span className="font-mono">@{username}</span> : "—"}</Row>
           <Row label="Role">{ROLE_LABEL[user.role] ?? user.role}</Row>
         </dl>
       </section>
+
+      <UsernameForm currentUsername={username} />
+
+      <ReviewerAvailabilityToggle
+        initialAvailable={profile?.availableAsReviewer ?? false}
+        role={user.role}
+      />
 
       <section aria-label="AI provider" className="glass-card p-5" data-testid="ai-provider-settings">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-white">

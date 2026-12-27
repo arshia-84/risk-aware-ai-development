@@ -1,8 +1,10 @@
 // POST /api/tasks/[id]/approve — Human Approval Gate (spec 04).
 //
-// Authorization: `security_reviewer` or `admin` only (server-side, see
-// lib/auth/rbac.ts). The role is resolved through the governance store, so a
-// claimed `x-actor-role` cannot override the persisted role.
+// Authorization: `security_reviewer` or `admin` (server-side, see
+// lib/auth/rbac.ts), plus — for HIGH-risk tasks — the project's designated
+// reviewer even when their role is `developer` (Phase P4: they agreed to act as
+// security reviewer when accepting the request). The role is resolved through
+// the governance store, so a claimed `x-actor-role` cannot override it.
 //
 // Body: { "selectedMitigations": string[] (>= 1), "rationale": string }
 //

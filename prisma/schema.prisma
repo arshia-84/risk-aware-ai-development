@@ -110,6 +110,11 @@ model User {
   passwordHash  String?
   emailVerified DateTime?
   role          Role      @default(developer)
+  // Phase P4: a developer may opt in to acting as a project's security
+  // reviewer (accepting reviewer requests and approving HIGH-risk tasks for
+  // that project). Security reviewers/admins can always act; the flag is the
+  // explicit consent a developer must give before accepting a request.
+  availableAsReviewer Boolean @default(false)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @default(now()) @updatedAt
 

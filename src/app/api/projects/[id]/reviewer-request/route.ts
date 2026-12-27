@@ -4,11 +4,15 @@
 // Body: { "reviewerUsername": string, "message"?: string (<= 1000 chars) }
 //
 // Rules (lib/governance/reviewerRequests.ts): the caller must own the project
-// (404 otherwise, so ids stay unenumerable); the username must exist and be a
-// `security_reviewer`/`admin` (403 with a clear message otherwise); at most
-// one PENDING request (and one ACCEPTED reviewer) per project (409). Naming
-// yourself while holding a reviewer/admin role is the "I will handle approvals
-// myself" option and starts ACCEPTED. Limited to 5/min per project.
+// (404 otherwise, so ids stay unenumerable); the username must exist (403 with
+// a clear message otherwise — ANY existing user is addressable); at most one
+// PENDING request (and one ACCEPTED reviewer) per project (409). Naming
+// yourself is the "I will handle approvals myself" option and starts ACCEPTED
+// (it also records the reviewer opt-in). Limited to 5/min per project.
+//
+// Phase P4: a `developer` can be asked too. The response carries
+// `reviewerRole` and `reviewerAvailableAsReviewer` so the UI can explain that a
+// developer must tick the opt-in checkbox before accepting.
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -70,7 +74,15 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       return jsonError(outcome.status, outcome.message, outcome.code);
     }
     return NextResponse.json(
-      { ok: true, request: outcome.value.request, selfDesignated: outcome.value.selfDesignated },
+      {
+        ok: true,
+        request: outcome.value.request,
+        selfDesignated: outcome.value.selfDesignated,
+        // Phase P4: lets the UI tell the requester that a developer reviewer
+        // still has to opt in before accepting.
+        reviewerRole: outcome.value.reviewerRole,
+        reviewerAvailableAsReviewer: outcome.value.reviewerAvailableAsReviewer,
+      },
       { status: 201, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

@@ -265,12 +265,18 @@ describe("POST /api/projects/[id]/reviewer-request", () => {
     expect(fake.requests.size).toBe(0);
   });
 
-  it("rejects a developer username with 403 (must be security_reviewer/admin)", async () => {
+  it("accepts a developer username (Phase P4) and reports the opt-in state", async () => {
     signIn(DEV1);
     const response = await createRequest("proj-1", { reviewerUsername: "dev2" });
-    expect(response.status).toBe(403);
-    expect((await response.json()).code).toBe("REVIEWER_ROLE_REQUIRED");
-    expect(fake.requests.size).toBe(0);
+    // Phase P4: ANY existing user may be asked; a developer must opt in before
+    // they can accept, which the response tells the requester.
+    expect(response.status).toBe(201);
+    const json = await response.json();
+    expect(json.request.status).toBe("PENDING");
+    expect(json.request.reviewerUsername).toBe("dev2");
+    expect(json.reviewerRole).toBe("developer");
+    expect(json.reviewerAvailableAsReviewer).toBe(false);
+    expect(fake.requests.size).toBe(1);
   });
 
   it("requires authentication (401)", async () => {

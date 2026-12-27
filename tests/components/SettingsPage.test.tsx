@@ -14,6 +14,14 @@ vi.mock("next/navigation", () => ({
   redirect: vi.fn((url: string) => {
     throw new Error(`redirect:${url}`);
   }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/dashboard/settings",
+}));
+// Phase P4: the page renders client components (UsernameForm) that refresh the
+// session after a rename; the page itself only needs useSession to exist.
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: null, status: "unauthenticated", update: vi.fn(async () => null) }),
+  SessionProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 
 import SettingsPage from "@/app/dashboard/settings/page";
@@ -46,8 +54,10 @@ describe("Settings page (Phase P3)", () => {
     render(element);
 
     expect(screen.getByText("rev@example.com")).toBeInTheDocument();
-    expect(screen.getByText("@rev1")).toBeInTheDocument();
-    expect(screen.getByText("Security reviewer")).toBeInTheDocument();
+    // Phase P4: the handle appears both in the account summary and in the
+    // editable Username section.
+    expect(screen.getAllByText("@rev1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Security reviewer").length).toBeGreaterThan(0);
     expect(screen.getByText("anthropic")).toBeInTheDocument();
     expect(screen.getByText(/Configured on the server/)).toBeInTheDocument();
     // Env-var names are shown for the operator; the secret value is not.
