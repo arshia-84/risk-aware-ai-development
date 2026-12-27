@@ -7,7 +7,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { useState, type FormEvent } from "react";
-import { firstIssueByField, PASSWORD_MIN_LENGTH, signupSchema } from "@lib/auth/validation";
+import {
+  firstIssueByField,
+  PASSWORD_MIN_LENGTH,
+  USERNAME_MAX_LENGTH,
+  USERNAME_MIN_LENGTH,
+  signupSchema,
+} from "@lib/auth/validation";
 import { AuthAlert, AuthField, authInputClass, authPrimaryButtonClass } from "./AuthLayout";
 
 type SignupErrorBody = { code?: string; error?: string; issues?: string[] };
@@ -15,6 +21,7 @@ type SignupErrorBody = { code?: string; error?: string; issues?: string[] };
 export function SignupForm() {
   const router = useRouter();
   const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -25,7 +32,7 @@ export function SignupForm() {
     event.preventDefault();
     setFormError(null);
 
-    const parsed = signupSchema.safeParse({ name, email, password });
+    const parsed = signupSchema.safeParse({ name, email, username, password });
     if (!parsed.success) {
       setFieldErrors(firstIssueByField(parsed.error));
       return;
@@ -41,7 +48,9 @@ export function SignupForm() {
 
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as SignupErrorBody | null;
-        if (response.status === 409) {
+        if (response.status === 409 && body?.code === "USERNAME_TAKEN") {
+          setFieldErrors({ username: "This username is already taken. Pick another one." });
+        } else if (response.status === 409) {
           setFieldErrors({ email: "An account with this email already exists. Sign in instead." });
         } else if (response.status === 429) {
           setFormError("Too many attempts. Wait a minute and try again.");
@@ -85,6 +94,28 @@ export function SignupForm() {
           aria-invalid={Boolean(fieldErrors.name)}
           className={authInputClass}
           maxLength={120}
+        />
+      </AuthField>
+
+      <AuthField
+        id="signup-username"
+        label="Username"
+        error={fieldErrors.username}
+        hint={fieldErrors.username ? undefined : `Unique handle, ${USERNAME_MIN_LENGTH}–${USERNAME_MAX_LENGTH} characters.`}
+      >
+        <input
+          id="signup-username"
+          name="username"
+          type="text"
+          autoComplete="username"
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
+          aria-invalid={Boolean(fieldErrors.username)}
+          aria-describedby={fieldErrors.username ? "signup-username-error" : "signup-username-hint"}
+          className={authInputClass}
+          placeholder="ada-lovelace"
+          maxLength={USERNAME_MAX_LENGTH}
+          required
         />
       </AuthField>
 

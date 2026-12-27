@@ -46,8 +46,8 @@ export function AccountHeader() {
       <Link href="/dashboard/new" className="text-xs font-medium text-slate-300 transition hover:text-white">
         New analysis
       </Link>
-      <Link href="/demo" className="text-xs font-medium text-slate-300 transition hover:text-white">
-        Demo
+      <Link href="/" className="text-xs font-medium text-slate-300 transition hover:text-white">
+        Workspace
       </Link>
       <div className="flex items-center gap-2" data-testid="account-identity">
         <span className="font-mono text-xs text-slate-200">{user.email}</span>

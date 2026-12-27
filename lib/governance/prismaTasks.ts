@@ -15,7 +15,12 @@ import type { Actor } from "../auth/actor";
 import { normalizeRole } from "../auth/rbac";
 import type { PrismaLikeClient } from "../audit/prismaStore";
 import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
-import { findAnalyzedGovernanceTask, findDemoTask, updateAnalyzedTaskStatus } from "./demoCatalog";
+import {
+  findAnalyzedGovernanceTask,
+  findDemoTask,
+  updateAnalyzedTaskHandoff,
+  updateAnalyzedTaskStatus,
+} from "./demoCatalog";
 import type { DecisionTaskStatus, GovernanceTask, GovernanceTaskRepository, ResolvedActor } from "./tasks";
 
 interface PrismaTaskRow {
@@ -30,6 +35,9 @@ interface PrismaTaskRow {
   reasoning?: unknown;
   failureModes?: unknown;
   mitigations?: unknown;
+  /** Phase P1 cached handoff prompt columns (absent on pre-P1 rows/fakes). */
+  handoffPrompt?: unknown;
+  handoffGeneratedAt?: unknown;
   project?: { ownerId?: unknown } | null;
 }
 
@@ -147,6 +155,20 @@ export function createPrismaTaskRepository(
         ...(detail?.recommendedAction ? { recommendedAction: detail.recommendedAction } : {}),
         ...(detail?.potentialConsequences ? { potentialConsequences: [...detail.potentialConsequences] } : {}),
         ...(detail?.domain ? { domain: detail.domain } : {}),
+        // Phase P1: the column is authoritative for the cached prompt; the
+        // local copy is only a fallback for a row written before the column
+        // existed (or a task that only exists in the registry).
+        ...(typeof row.handoffPrompt === "string" && row.handoffPrompt
+          ? {
+              handoffPrompt: row.handoffPrompt,
+              ...(row.handoffGeneratedAt ? { handoffGeneratedAt: String(row.handoffGeneratedAt) } : {}),
+            }
+          : detail?.handoffPrompt
+            ? {
+                handoffPrompt: detail.handoffPrompt,
+                ...(detail.handoffGeneratedAt ? { handoffGeneratedAt: detail.handoffGeneratedAt } : {}),
+              }
+            : {}),
       };
     },
 
@@ -175,6 +197,23 @@ export function createPrismaTaskRepository(
       // Keep the defensive local copy in sync so a later fallback lookup
       // reports the same status the database would have.
       const localUpdated = updateAnalyzedTaskStatus(taskId, status, env);
+      return updated || localUpdated;
+    },
+
+    async saveHandoffPrompt(taskId: string, prompt: string, generatedAt: string): Promise<boolean> {
+      let updated = false;
+      try {
+        await client.taskComponent.update({
+          where: { id: taskId },
+          data: { handoffPrompt: prompt, handoffGeneratedAt: new Date(generatedAt) },
+        });
+        updated = true;
+      } catch {
+        updated = false;
+      }
+      // Mirror into the registry so a fallback lookup (database down / task
+      // only in `.governance/analyzed-tasks.json`) serves the same cached text.
+      const localUpdated = updateAnalyzedTaskHandoff(taskId, prompt, generatedAt, env);
       return updated || localUpdated;
     },
   };

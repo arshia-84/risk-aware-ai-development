@@ -10,12 +10,19 @@
 // `lib/prisma.ts` (Neon serverless driver adapter + Rust-free client engine)
 // and is typed structurally (same approach as `lib/audit/prismaStore.ts`).
 
-import { EmailTakenError, type AccountRecord, type AccountRepository, type NewAccount } from "./accounts";
+import {
+  EmailTakenError,
+  UsernameTakenError,
+  type AccountRecord,
+  type AccountRepository,
+  type NewAccount,
+} from "./accounts";
 import { normalizeRole } from "./rbac";
 
 export interface PrismaUserClient {
   user: {
-    findUnique(args: { where: { email: string } }): Promise<unknown>;
+    /** `where` accepts `email` or (Phase P1) `username` — both unique columns. */
+    findUnique(args: { where: { email: string } | { username: string } }): Promise<unknown>;
     create(args: { data: NewAccount }): Promise<unknown>;
   };
 }
@@ -23,9 +30,25 @@ export interface PrismaUserClient {
 interface PrismaUserRow {
   id?: unknown;
   email?: unknown;
+  username?: unknown;
   name?: unknown;
   role?: unknown;
   passwordHash?: unknown;
+}
+
+/** Prisma P2002 target, either `["username"]` or the constraint name string. */
+function uniqueViolationField(error: unknown): "username" | "email" | null {
+  const meta = (error as { meta?: { target?: unknown } } | null)?.meta;
+  const target = meta?.target;
+  const text = Array.isArray(target) ? target.join(",") : typeof target === "string" ? target : "";
+  if (text.includes("username")) return "username";
+  if (text.includes("email")) return "email";
+  const message = (error as { message?: unknown } | null)?.message;
+  if (typeof message === "string") {
+    if (message.includes("username")) return "username";
+    if (message.includes("email")) return "email";
+  }
+  return null;
 }
 
 function parseRow(row: unknown): AccountRecord | null {
@@ -36,6 +59,7 @@ function parseRow(row: unknown): AccountRecord | null {
   return {
     id: data.id,
     email: data.email,
+    username: typeof data.username === "string" ? data.username : null,
     name: typeof data.name === "string" ? data.name : null,
     role,
     passwordHash: typeof data.passwordHash === "string" ? data.passwordHash : null,
@@ -47,14 +71,20 @@ export function createPrismaAccountRepository(client: PrismaUserClient): Account
     async findByEmail(email) {
       return parseRow(await client.user.findUnique({ where: { email } }));
     },
+    async findByUsername(username) {
+      return parseRow(await client.user.findUnique({ where: { username } }));
+    },
     async create(account) {
       try {
         const row = parseRow(await client.user.create({ data: account }));
         if (!row) throw new Error("Prisma returned an unreadable user row.");
         return row;
       } catch (error) {
-        // Prisma unique-constraint violation on `User.email`.
-        if ((error as { code?: unknown } | null)?.code === "P2002") throw new EmailTakenError();
+        // Prisma unique-constraint violation on `User.email` or `User.username`.
+        if ((error as { code?: unknown } | null)?.code === "P2002") {
+          if (uniqueViolationField(error) === "username") throw new UsernameTakenError();
+          throw new EmailTakenError();
+        }
         throw error;
       }
     },
@@ -72,12 +102,19 @@ export function createMemoryAccountRepository(initial: AccountRecord[] = []): Ac
     async findByEmail(email) {
       return records.find((record) => record.email === email) ?? null;
     },
+    async findByUsername(username) {
+      return records.find((record) => record.username === username) ?? null;
+    },
     async create(account) {
       if (records.some((record) => record.email === account.email)) throw new EmailTakenError();
+      if (account.username && records.some((record) => record.username === account.username)) {
+        throw new UsernameTakenError();
+      }
       sequence += 1;
       const record: AccountRecord = {
         id: `user_mem_${sequence}`,
         email: account.email,
+        username: account.username,
         name: account.name,
         role: account.role,
         passwordHash: account.passwordHash,

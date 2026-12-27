@@ -12,7 +12,7 @@
 // The workspace never generates code: analysis produces governed tasks, and
 // each task's deliverable is its handoff prompt for an external coding agent.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
@@ -284,14 +284,16 @@ export interface RiskAwareDemoProps {
   fetcher?: typeof fetch;
   /** Optional initial prompt override. */
   initialPrompt?: string;
-  /** Skip automatic mount-time API calls (useful in isolated unit tests). */
+  /**
+   * @deprecated Phase P1: the workspace never analyzes on mount. Kept so
+   * existing call sites/tests still type-check; it has no effect.
+   */
   autoLoad?: boolean;
 }
 
 export default function RiskAwareDemo({
   fetcher,
   initialPrompt = DEFAULT_PROMPT,
-  autoLoad = true,
 }: RiskAwareDemoProps) {
   const [prompt, setPrompt] = useState(initialPrompt);
   const [projectId, setProjectId] = useState(DEFAULT_PROJECT_ID);
@@ -344,7 +346,6 @@ export default function RiskAwareDemo({
     },
   ]);
 
-  const autoLoadedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const pushLog = useCallback(
@@ -505,7 +506,9 @@ export default function RiskAwareDemo({
 
         const stageLog: PipelineStage[] = [];
         const { result, transport } = await analyzeProjectStream(
-          { prompt: trimmed, projectId: targetProjectId, projectName: "Risk-Aware Workspace" },
+          // No projectId: every explicit run creates (and persists) its own
+          // project, so it can never collide with the no-re-analysis rule.
+          { prompt: trimmed, projectName: "Risk-Aware Workspace" },
           {
             fetcher,
             signal: controller.signal,
@@ -581,14 +584,10 @@ export default function RiskAwareDemo({
     [actorRole, actorEmail, fetcher, pushLog],
   );
 
-  // Optionally run the initial analysis on mount.
-  useEffect(() => {
-    if (autoLoadedRef.current) return;
-    autoLoadedRef.current = true;
-    if (autoLoad) {
-      void runProjectAnalysis(initialPrompt, DEFAULT_PROJECT_ID);
-    }
-  }, [autoLoad, initialPrompt, runProjectAnalysis]);
+  // Phase P1: analysis is ONLY ever started by the explicit "Analyze" button
+  // below (the mount-time auto-analysis and the prompt-change effect are gone).
+  // A refresh/revisit renders the workspace empty and calls nothing; the
+  // persisted results live under /dashboard/projects/[id].
 
   // Re-fetch audit whenever acting reviewer role changes (demonstrates real RBAC 403 for developer).
   const handleActorRoleChange = useCallback(
@@ -706,23 +705,29 @@ export default function RiskAwareDemo({
     [projectId, actorRole, actorEmail, fetcher, pushLog],
   );
 
+  // Phase P1: Reset only clears the UI — it never starts an analysis (that
+  // requires an explicit "Analyze Project" click).
   const handleReset = useCallback(() => {
     setPrompt(DEFAULT_PROMPT);
     setFilterRisk("ALL");
     setApprovalDrawerOpen(false);
     setAuditDrawerOpen(false);
+    setComponents([]);
+    setSelectedId(null);
+    setPhase("IDLE");
+    setAnalysisError(null);
+    setAnalysisStages([]);
+    setAnalysisProgress(0);
     setAuditLogs([
       {
         id: `reset-${Date.now()}`,
         timestamp: formatTimestamp(),
         actor: "RISK_ENGINE",
-        message:
-          "Workspace reset — re-querying POST /api/projects/analyze and GET /api/projects/demo-project/audit.",
+        message: "Workspace reset — nothing was analyzed. Click Analyze Project to start a run.",
         level: "info",
       },
     ]);
-    void runProjectAnalysis(DEFAULT_PROMPT, DEFAULT_PROJECT_ID);
-  }, [runProjectAnalysis]);
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#070b12] text-slate-100 selection:bg-cyan-500/30 selection:text-cyan-200">
@@ -811,10 +816,9 @@ export default function RiskAwareDemo({
               <button
                 key={preset.label}
                 type="button"
-                onClick={() => {
-                  setPrompt(preset.prompt);
-                  void runProjectAnalysis(preset.prompt, projectId);
-                }}
+                // Phase P1: presets only fill the textarea — analysis starts
+                // only from the explicit "Analyze Project" button.
+                onClick={() => setPrompt(preset.prompt)}
                 disabled={phase === "ANALYZING"}
                 className="rounded-md border border-slate-800 bg-[#0b111c] px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-200 disabled:opacity-50"
               >

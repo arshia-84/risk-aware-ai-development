@@ -16,6 +16,7 @@ import { GET as auditGet } from "@/app/api/projects/[id]/audit/route";
 import { POST as approvePost } from "@/app/api/tasks/[id]/approve/route";
 import { FileAuditLedgerStore } from "@lib/audit/store";
 import { clearAnalyzedGovernanceTasks } from "@lib/governance/demoCatalog";
+import { createLocalProjectRepository } from "@lib/governance/projects";
 import { setGovernanceRuntime, type GovernanceRuntime } from "@lib/governance/runtime";
 import { DemoTaskRepository } from "@lib/governance/tasks";
 import { resetRateLimitsForTests } from "@lib/security/rateLimit";
@@ -52,6 +53,10 @@ function makeRuntime(ledgerPathArg: string): GovernanceRuntime {
       warnings: [],
     }),
     mode: "local-file",
+    // Phase P1: an isolated in-memory project store, so a project analyzed by a
+    // previous test run in `.governance/projects.json` can never make the next
+    // run answer 409 ALREADY_ANALYZED.
+    projects: createLocalProjectRepository({ env: { ...process.env, GOVERNANCE_AUDIT_STORE: "memory" } }),
     info: () => ({
       mode: "local-file" as const,
       ledger: ledger.info,
@@ -140,10 +145,17 @@ describe("rate limiting -> 429 RATE_LIMITED", () => {
     process.env.RATE_LIMIT_TRUST_PROXY_HEADERS = "true";
     process.env.RATE_LIMIT_ANALYZE_PER_MINUTE = "2";
     const ip = { "x-forwarded-for": "203.0.113.10" };
-    const body = { prompt: "Build an app with JWT authentication and a /health route.", projectId: "rl-proj" };
-    expect((await analyzePost(jsonRequest("http://localhost/api/projects/analyze", body, ip))).status).toBe(200);
-    expect((await analyzePost(jsonRequest("http://localhost/api/projects/analyze", body, ip))).status).toBe(200);
-    const third = await analyzePost(jsonRequest("http://localhost/api/projects/analyze", body, ip));
+    // Phase P1: a project is analyzed once, so each call targets its own id
+    // (this test is about the rate limiter, not about re-analysis).
+    let call = 0;
+    const runId = Date.now().toString(36);
+    const body = () => ({
+      prompt: "Build an app with JWT authentication and a /health route.",
+      projectId: `rl-proj-${runId}-${++call}`,
+    });
+    expect((await analyzePost(jsonRequest("http://localhost/api/projects/analyze", body(), ip))).status).toBe(200);
+    expect((await analyzePost(jsonRequest("http://localhost/api/projects/analyze", body(), ip))).status).toBe(200);
+    const third = await analyzePost(jsonRequest("http://localhost/api/projects/analyze", body(), ip));
     expect(third.status).toBe(429);
     const payload = (await third.json()) as { code: string; retryAfterSeconds: number };
     expect(payload.code).toBe("RATE_LIMITED");
@@ -152,7 +164,7 @@ describe("rate limiting -> 429 RATE_LIMITED", () => {
     expect(third.headers.get("x-ratelimit-limit")).toBe("2");
     // A different client IP has its own bucket.
     const other = await analyzePost(
-      jsonRequest("http://localhost/api/projects/analyze", body, { "x-forwarded-for": "203.0.113.11" }),
+      jsonRequest("http://localhost/api/projects/analyze", body(), { "x-forwarded-for": "203.0.113.11" }),
     );
     expect(other.status).toBe(200);
   });

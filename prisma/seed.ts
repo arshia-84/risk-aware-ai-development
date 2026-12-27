@@ -4,8 +4,9 @@
 // Sign-in uses these accounts.
 //
 // !!! DEV-ONLY DEFAULT PASSWORDS !!!
-//   admin@example.com     Admin-dev-2026!     (role: admin)
-//   reviewer@example.com  Reviewer-dev-2026!  (role: security_reviewer)
+//   admin     admin@example.com     Admin-dev-2026!     (role: admin)
+//   reviewer  reviewer@example.com  Reviewer-dev-2026!  (role: security_reviewer)
+// Phase P1: every account gets a unique `username` (required for new signups).
 // These defaults exist only for local development and the e2e suite. Outside
 // NODE_ENV=production they are used when the matching env var is unset (with a
 // warning). In production the seed REFUSES to run unless both
@@ -53,9 +54,10 @@ async function main() {
   // exercised locally (spec task 01 seed script).
   const admin = await prisma.user.upsert({
     where: { email: "admin@example.com" },
-    update: { passwordHash: await hashPassword(adminPassword) },
+    update: { passwordHash: await hashPassword(adminPassword), username: "admin" },
     create: {
       email: "admin@example.com",
+      username: "admin",
       name: "Admin User",
       role: "admin",
       passwordHash: await hashPassword(adminPassword),
@@ -64,9 +66,10 @@ async function main() {
 
   const reviewer = await prisma.user.upsert({
     where: { email: "reviewer@example.com" },
-    update: { passwordHash: await hashPassword(reviewerPassword) },
+    update: { passwordHash: await hashPassword(reviewerPassword), username: "reviewer" },
     create: {
       email: "reviewer@example.com",
+      username: "reviewer",
       name: "Security Reviewer",
       role: "security_reviewer",
       passwordHash: await hashPassword(reviewerPassword),
@@ -145,17 +148,25 @@ async function main() {
     },
   ];
 
+  // Phase P1: seeded projects are already analyzed (analysisStatus ANALYZED +
+  // analyzedAt), so the dashboard disables "Analyze" for them instead of
+  // offering a re-run.
+  const seededAt = new Date();
   const adminProject = await prisma.project.upsert({
     where: { id: "seed-project-1" },
     update: {
       name: "Sample Project Management App",
       description: "Seed project used for local development of the Risk-Aware AI Development MVP.",
+      analysisStatus: "ANALYZED",
+      analyzedAt: seededAt,
     },
     create: {
       id: "seed-project-1",
       name: "Sample Project Management App",
       description: "Seed project used for local development of the Risk-Aware AI Development MVP.",
       ownerId: admin.id,
+      analysisStatus: "ANALYZED",
+      analyzedAt: seededAt,
     },
   });
 
@@ -164,12 +175,16 @@ async function main() {
     update: {
       name: "Security Review Workspace",
       description: "Seed project for the security reviewer account, used to exercise the Human Approval Gate.",
+      analysisStatus: "ANALYZED",
+      analyzedAt: seededAt,
     },
     create: {
       id: "seed-project-2",
       name: "Security Review Workspace",
       description: "Seed project for the security reviewer account, used to exercise the Human Approval Gate.",
       ownerId: reviewer.id,
+      analysisStatus: "ANALYZED",
+      analyzedAt: seededAt,
     },
   });
 

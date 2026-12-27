@@ -1,7 +1,9 @@
-// /demo (Phase 6): REQUIRES a session. Middleware redirects anonymous requests to
-// /login?callbackUrl=/demo; this server-side check is defence in depth.
+// /demo (Phase P1): the in-memory demo workspace is gone. There is exactly one
+// analysis surface now (`/dashboard/new`), backed by persisted projects, so old
+// links/bookmarks land there instead of starting a second, unpersisted flow.
+// Requires a session: middleware protects the path and this server-side check is
+// defence in depth.
 import { redirect } from "next/navigation";
-import RiskAwareDemo from "@/components/RiskAwareDemo";
 import { auth } from "@lib/auth/nextauth";
 
 // Cloudflare Workers deployment via @opennextjs/cloudflare (OpenNext, see
@@ -14,6 +16,6 @@ import { auth } from "@lib/auth/nextauth";
 
 export default async function DemoPage() {
   const session = await auth();
-  if (!session?.user) redirect("/login?callbackUrl=%2Fdemo");
-  return <RiskAwareDemo />;
+  if (!session?.user) redirect("/login?callbackUrl=%2Fdashboard%2Fnew");
+  redirect("/dashboard/new");
 }

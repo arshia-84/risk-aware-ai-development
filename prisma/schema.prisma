@@ -61,6 +61,19 @@ enum Decision {
   REJECTED
 }
 
+// Phase P1 (Projects & Persistence hardening): lifecycle of a project's risk
+// analysis. A project is analyzed exactly once; a second analysis of the same
+// project is refused (409 ALREADY_ANALYZED) unless an admin forces it.
+//   PENDING  — a draft: no completed analysis yet (also the migration default).
+//   ANALYZED — an analysis completed and set `analyzedAt`; never re-run
+//              implicitly (no refresh/revisit can trigger it).
+//   FAILED   — the last analysis attempt failed; it may be retried explicitly.
+enum AnalysisStatus {
+  PENDING
+  ANALYZED
+  FAILED
+}
+
 // Phase 6: account model for Auth.js (Credentials provider, JWT sessions).
 // `passwordHash` is a bcrypt hash and is nullable so rows created before Phase 6
 // (and future OAuth-only accounts) remain valid; the Credentials provider rejects
@@ -68,6 +81,10 @@ enum Decision {
 model User {
   id            String    @id @default(cuid())
   email         String    @unique
+  // Phase P1: public handle, unique and required for new signups (the signup
+  // form collects it). Nullable only so rows created before this migration
+  // (and OAuth-only accounts) remain valid.
+  username      String?   @unique
   name          String?
   passwordHash  String?
   emailVerified DateTime?
@@ -93,6 +110,11 @@ model Project {
   owner       User     @relation("ProjectOwner", fields: [ownerId], references: [id])
   components  TaskComponent[]
   auditLogs   ApprovalAuditLog[]
+  // Phase P1: analysis lifecycle. `analyzedAt` is the single source of truth
+  // for "when was this analyzed"; the analyze endpoint refuses to re-analyze an
+  // ANALYZED project (409 ALREADY_ANALYZED) unless an admin forces it.
+  analysisStatus AnalysisStatus @default(PENDING)
+  analyzedAt     DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @default(now()) @updatedAt
 
@@ -118,6 +140,12 @@ model TaskComponent {
   generatedCode String?
   testOutput    String?
   prUrl         String?
+
+  // Phase P1: cached governance-signed handoff prompt. Generated on the first
+  // request and served from here afterwards — never regenerated implicitly.
+  // `handoffGeneratedAt` records when the cached text was produced.
+  handoffPrompt      String?
+  handoffGeneratedAt DateTime?
 
   auditLogs ApprovalAuditLog[]
   createdAt DateTime @default(now())

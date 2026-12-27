@@ -11,7 +11,12 @@ import type { Actor } from "../auth/actor";
 import type { Role } from "../auth/rbac";
 import type { ComponentCategory, RiskDimensions, RiskLevel } from "../risk/types";
 import type { TaskDataSource } from "../audit/types";
-import { findAnalyzedGovernanceTask, findDemoTask, updateAnalyzedTaskStatus } from "./demoCatalog";
+import {
+  findAnalyzedGovernanceTask,
+  findDemoTask,
+  updateAnalyzedTaskHandoff,
+  updateAnalyzedTaskStatus,
+} from "./demoCatalog";
 
 export interface GovernanceTask {
   id: string;
@@ -40,6 +45,13 @@ export interface GovernanceTask {
   riskDimensions?: RiskDimensions;
   recommendedAction?: string;
   potentialConsequences?: string[];
+  /**
+   * Phase P1: cached handoff prompt (generated once, then served as-is) and
+   * the ISO timestamp of that generation. Absent/empty means "not generated
+   * yet" — only then is the AI called.
+   */
+  handoffPrompt?: string;
+  handoffGeneratedAt?: string;
 }
 
 export interface ResolvedActor {
@@ -61,6 +73,12 @@ export interface GovernanceTaskRepository {
   resolveActor(actor: Actor): Promise<ResolvedActor | null>;
   /** Best-effort status write; `false` when unsupported or the row is gone. */
   setTaskStatus(taskId: string, status: DecisionTaskStatus): Promise<boolean>;
+  /**
+   * Phase P1: persists a generated handoff prompt so later requests are served
+   * from the cache instead of calling the AI again. Optional (pre-P1 test
+   * doubles keep compiling); `false` when the task has no writable row.
+   */
+  saveHandoffPrompt?(taskId: string, prompt: string, generatedAt: string): Promise<boolean>;
 }
 
 /**
@@ -87,5 +105,9 @@ export class DemoTaskRepository implements GovernanceTaskRepository {
 
   async setTaskStatus(taskId: string, status: DecisionTaskStatus): Promise<boolean> {
     return updateAnalyzedTaskStatus(taskId, status, this.env);
+  }
+
+  async saveHandoffPrompt(taskId: string, prompt: string, generatedAt: string): Promise<boolean> {
+    return updateAnalyzedTaskHandoff(taskId, prompt, generatedAt, this.env);
   }
 }

@@ -53,6 +53,14 @@ export interface ProjectOwnerRef {
   name?: string;
 }
 
+/**
+ * Phase P1: analysis lifecycle, mirrored from `Project.analysisStatus`.
+ *   PENDING  — draft, no completed analysis yet (the "Analyze" action applies)
+ *   ANALYZED — analyzed once (`analyzedAt` set); never re-analyzed implicitly
+ *   FAILED   — the last attempt failed; an explicit retry is allowed
+ */
+export type ProjectAnalysisStatus = "PENDING" | "ANALYZED" | "FAILED";
+
 export interface ProjectRecord {
   id: string;
   ownerId: string;
@@ -67,6 +75,10 @@ export interface ProjectRecord {
   highestRiskScore: number;
   /** `updatedAt` of the project row / newest task, whichever is later. */
   lastAnalyzedAt: string;
+  /** Phase P1: PENDING | ANALYZED | FAILED. */
+  analysisStatus: ProjectAnalysisStatus;
+  /** Phase P1: when the (single) analysis completed; `null` while PENDING/FAILED. */
+  analyzedAt: string | null;
   /** Derived display status: EMPTY | ACTIVE | BLOCKED_APPROVAL | APPROVED | REJECTED. */
   status: string;
 }
@@ -91,6 +103,12 @@ export interface GovernanceProjectRepository {
   deleteForUser(projectId: string, owner: ProjectOwnerRef): Promise<boolean>;
   /** Creates/updates the project and its tasks from one analysis run. */
   upsertFromAnalysis(input: UpsertProjectFromAnalysisInput): Promise<ProjectRecord>;
+  /**
+   * Phase P1: records a failed analysis attempt (`analysisStatus = FAILED`) so
+   * the UI offers an explicit retry instead of silently re-running on load.
+   * Optional so pre-P1 test doubles keep compiling; best-effort callers.
+   */
+  markAnalysisFailed?(projectId: string): Promise<void>;
 }
 
 const RISK_RANK: Record<RiskLevel, number> = { LOW: 0, MEDIUM: 1, HIGH: 2 };
@@ -151,21 +169,67 @@ function highestOf(tasks: readonly StoredTaskDetail[]): { level: RiskLevel | nul
   return { level, score };
 }
 
-function buildRecord(
-  meta: { id: string; ownerId: string; ownerEmail?: string; name: string; description: string | null; createdAt: string; updatedAt: string },
-  tasks: readonly StoredTaskDetail[],
-): ProjectRecord {
+interface ProjectMetaInput {
+  id: string;
+  ownerId: string;
+  ownerEmail?: string;
+  name: string;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+  analysisStatus?: ProjectAnalysisStatus;
+  analyzedAt?: string | null;
+}
+
+/**
+ * A project with tasks but no recorded analysis state predates Phase P1: it was
+ * analyzed by definition, so it must not be offered as a re-analyzable draft.
+ */
+function resolveAnalysisMeta(meta: ProjectMetaInput, tasks: readonly StoredTaskDetail[]): {
+  analysisStatus: ProjectAnalysisStatus;
+  analyzedAt: string | null;
+} {
+  const explicit = isAnalysisStatus(meta.analysisStatus) ? meta.analysisStatus : undefined;
+  const explicitAnalyzedAt = typeof meta.analyzedAt === "string" && meta.analyzedAt ? meta.analyzedAt : null;
+  if (explicit === "ANALYZED") return { analysisStatus: "ANALYZED", analyzedAt: explicitAnalyzedAt ?? meta.updatedAt };
+  if (explicit === "FAILED") return { analysisStatus: "FAILED", analyzedAt: explicitAnalyzedAt };
+  if (explicit === "PENDING") {
+    // A pending row that nonetheless has tasks is a legacy record: treat it as analyzed.
+    if (tasks.length === 0) return { analysisStatus: "PENDING", analyzedAt: explicitAnalyzedAt };
+    return { analysisStatus: "ANALYZED", analyzedAt: explicitAnalyzedAt ?? meta.updatedAt };
+  }
+  if (tasks.length > 0) return { analysisStatus: "ANALYZED", analyzedAt: explicitAnalyzedAt ?? meta.updatedAt };
+  return { analysisStatus: "PENDING", analyzedAt: explicitAnalyzedAt };
+}
+
+function buildRecord(meta: ProjectMetaInput, tasks: readonly StoredTaskDetail[]): ProjectRecord {
   const highest = highestOf(tasks);
   const taskTimes = tasks.flatMap((task) => [task.updatedAt, task.createdAt].filter((v): v is string => Boolean(v)));
+  const analysis = resolveAnalysisMeta(meta, tasks);
   return {
+    // Any `analysisStatus` / `analyzedAt` carried by the meta is overridden by
+    // the resolved lifecycle values below.
     ...meta,
     tasks: tasks.map((task) => ({ ...task, recommendedMitigations: [...task.recommendedMitigations] })),
     taskCount: tasks.length,
     highestRiskLevel: highest.level,
     highestRiskScore: highest.score,
     lastAnalyzedAt: maxIso([meta.updatedAt, ...taskTimes]),
+    analysisStatus: analysis.analysisStatus,
+    analyzedAt: analysis.analyzedAt,
     status: deriveStatus(tasks),
   };
+}
+
+const ANALYSIS_STATUSES: readonly ProjectAnalysisStatus[] = ["PENDING", "ANALYZED", "FAILED"];
+
+export function isAnalysisStatus(value: unknown): value is ProjectAnalysisStatus {
+  return typeof value === "string" && (ANALYSIS_STATUSES as readonly string[]).includes(value);
+}
+
+/** True when the project already carries a completed analysis (never auto re-run). */
+export function isAnalyzed(record: Pick<ProjectRecord, "analysisStatus" | "analyzedAt">): boolean {
+  return record.analysisStatus === "ANALYZED";
 }
 
 function sortByUpdatedDesc(records: ProjectRecord[]): ProjectRecord[] {
@@ -197,6 +261,9 @@ interface LocalProjectMeta {
   description: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Phase P1: analysis lifecycle (absent in pre-P1 projects.json files). */
+  analysisStatus?: ProjectAnalysisStatus;
+  analyzedAt?: string | null;
 }
 
 const GLOBAL_PROJECTS_KEY = "__raad_local_projects__";
@@ -247,6 +314,8 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
           description: typeof candidate.description === "string" ? candidate.description : null,
           createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : new Date(0).toISOString(),
           updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : new Date(0).toISOString(),
+          ...(isAnalysisStatus(candidate.analysisStatus) ? { analysisStatus: candidate.analysisStatus } : {}),
+          ...(typeof candidate.analyzedAt === "string" ? { analyzedAt: candidate.analyzedAt } : {}),
         });
       }
       return metas;
@@ -301,6 +370,9 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
         description: null,
         createdAt: times.length > 0 ? [...times].sort()[0] : new Date(0).toISOString(),
         updatedAt: maxIso(times),
+        // A project that only exists as registry tasks was analyzed by definition.
+        analysisStatus: "ANALYZED",
+        analyzedAt: maxIso(times),
       });
     }
     const records: ProjectRecord[] = [];
@@ -356,11 +428,29 @@ export function createLocalProjectRepository(options: { env?: NodeJS.ProcessEnv 
         description: input.description,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
+        // Phase P1: one successful analysis marks the project ANALYZED and
+        // stamps `analyzedAt`; later requests serve the stored result instead
+        // of re-running the engine.
+        analysisStatus: "ANALYZED",
+        analyzedAt: now,
       };
       const metas = readMetas().filter((candidate) => candidate.id !== meta.id);
       metas.push(meta);
       writeMetas(metas);
       return buildRecord(meta, tasksWithOwner);
+    },
+
+    async markAnalysisFailed(projectId) {
+      const metas = readMetas();
+      const existing = metas.find((candidate) => candidate.id === projectId);
+      if (!existing) return; // A first-ever attempt has nothing persisted to flag.
+      writeMetas(
+        metas.map((candidate) =>
+          candidate.id === projectId
+            ? { ...candidate, analysisStatus: "FAILED" as const, updatedAt: new Date().toISOString() }
+            : candidate,
+        ),
+      );
     },
   };
 
@@ -380,6 +470,9 @@ interface PrismaProjectRow {
   components?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
+  /** Phase P1 columns (absent on pre-P1 rows / fake clients). */
+  analysisStatus?: unknown;
+  analyzedAt?: unknown;
 }
 
 interface PrismaTaskRowShape {
@@ -454,6 +547,8 @@ export function createPrismaProjectRepository(
         description: typeof row.description === "string" ? row.description : null,
         createdAt: toIsoString(row.createdAt),
         updatedAt: toIsoString(row.updatedAt),
+        ...(isAnalysisStatus(row.analysisStatus) ? { analysisStatus: row.analysisStatus } : {}),
+        ...(row.analyzedAt ? { analyzedAt: toIsoString(row.analyzedAt) } : {}),
       },
       tasks,
     );
@@ -578,14 +673,22 @@ export function createPrismaProjectRepository(
       if (!client.project?.upsert || !client.taskComponent.upsert) {
         throw new Error("Prisma delegates for Project/TaskComponent are unavailable (client not generated).");
       }
+      const analyzedAt = new Date();
       await client.project.upsert({
         where: { id: input.projectId },
-        update: { name: input.projectName, description: input.description },
+        update: {
+          name: input.projectName,
+          description: input.description,
+          analysisStatus: "ANALYZED",
+          analyzedAt,
+        },
         create: {
           id: input.projectId,
           name: input.projectName,
           description: input.description,
           ownerId: input.owner.id,
+          analysisStatus: "ANALYZED",
+          analyzedAt,
         },
       });
       for (const task of input.tasks) {
@@ -620,9 +723,27 @@ export function createPrismaProjectRepository(
           description: input.description,
           createdAt: now,
           updatedAt: now,
+          analysisStatus: "ANALYZED",
+          analyzedAt: now,
         },
         [...input.tasks],
       );
+    },
+
+    async markAnalysisFailed(projectId) {
+      try {
+        if (!client.project?.update) return;
+        await client.project.update({
+          where: { id: projectId },
+          data: { analysisStatus: "FAILED" },
+        });
+      } catch (error) {
+        console.warn(
+          `[projects] could not mark project "${projectId}" as FAILED: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     },
   };
 

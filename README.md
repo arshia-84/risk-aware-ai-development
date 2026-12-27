@@ -111,7 +111,7 @@ cp .env.example .env             # fill in OPENAI_API_KEY + your domain (see bel
 docker compose up -d             # Postgres 16 + Redis 7 (healthchecked)
 npm run prisma:migrate           # or: npx prisma migrate deploy
 npm run prisma:seed
-npm run dev                      # http://localhost:3000  (UI at / and /demo)
+npm run dev                      # http://localhost:3000  (UI at /, /dashboard, /dashboard/new)
 ```
 
 Full app in a container instead of host `npm run dev`:
