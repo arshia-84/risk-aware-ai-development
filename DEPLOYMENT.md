@@ -104,11 +104,10 @@ not conjure a filesystem or native binaries:
 * The generated default Node entry point loads the Query Compiler WASM with
   `fs.readFileSync(query_compiler_bg.wasm)`, which throws
   `[unenv] fs.readFileSync is not implemented yet!` on the first query in
-  Workers (signup hit this). The Worker build sets `PRISMA_WORKER_BUILD=1`
-  and aliases the application import to Prisma's generated
-  `node_modules/.prisma/client/wasm.js` entry, while enabling webpack's async
-  WebAssembly support. This is Prisma's client-engine WASM runtime (and
-  remains compatible with the Neon driver adapter), not `/edge`, which does
+  Workers (signup hit this). The Next server bundler aliases the application
+  import to Prisma's generated `node_modules/.prisma/client/wasm.js` entry and
+  enables webpack's async WebAssembly support. This is Prisma's client-engine
+  WASM runtime, compatible with the Neon driver adapter (unlike `/edge`, which does
   not accept driver adapters. `lib/prisma.ts` then uses Prisma's
   `configOverride` to provide its packaged JS glue and base64 WASM module
   directly, so no filesystem loader or bare `.wasm` asset is required. Unit coverage
@@ -169,7 +168,7 @@ deploying, build first and run `npx wrangler dev`.
 
 | Setting | Value |
 | --- | --- |
-| Build command | `npm run build:worker` (= `npx opennextjs-cloudflare build`) |
+| Build command | `npm run build:worker` (Prisma generate, OpenNext build with the unsupported-Next opt-in, then Worker bundle audit) |
 | Deploy command | `npm run deploy:worker` (= `npx wrangler deploy`) |
 | Worker entry point / assets | `.open-next/worker.js` / `.open-next/assets` (from `wrangler.jsonc`) |
 | Root directory | `/` (repo root) |

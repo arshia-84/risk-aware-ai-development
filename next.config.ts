@@ -46,12 +46,12 @@ const nextConfig: NextConfig = {
   // does not affect `next dev`.
   output: "standalone",
   // OpenNext builds the app's server bundle before adapting it to workerd.
-  // In Worker builds, point the app's @prisma/client import directly at the
-  // generated WASM client entry. That entry uses Prisma's client engine
-  // (driver-adapter compatible) and never the default fs-backed Node loader.
-  // Keep the alias scoped to Worker builds; local next build/start use Node.
+  // Point server builds at Prisma's generated WASM client entry. That entry
+  // uses Prisma's client engine (driver-adapter compatible) and never the
+  // default fs-backed Node loader, including when Cloudflare runs its own
+  // configured `opennextjs-cloudflare build` command directly.
   webpack(config, { isServer, nextRuntime }) {
-    if (isServer && nextRuntime !== "edge" && process.env.PRISMA_WORKER_BUILD === "1") {
+    if (isServer && nextRuntime !== "edge") {
       config.resolve.alias["@prisma/client$"] = path.resolve(
         process.cwd(),
         "node_modules/.prisma/client/wasm.js",
