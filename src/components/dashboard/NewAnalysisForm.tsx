@@ -36,7 +36,7 @@ export function NewAnalysisForm({
 }: {
   fetcher?: typeof fetch;
   onAnalyzed?: (projectId: string) => void;
-  /** Phase P2: reviewer/admin accounts may pick "I will handle approvals myself". */
+  /** True when the signed-in user may pick "I will handle approvals myself" (any project owner). */
   canSelfReview?: boolean;
   /** Phase P2: signed-in user's own `@username` (used for the self option). */
   currentUsername?: string | null;

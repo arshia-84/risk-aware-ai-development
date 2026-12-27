@@ -124,7 +124,7 @@ export default async function NewAnalysisPage() {
 
       <section className="glass-card p-5">
         <NewAnalysisForm
-          canSelfReview={user.role === "security_reviewer" || user.role === "admin"}
+          canSelfReview
           currentUsername={user.username ?? null}
         />
       </section>

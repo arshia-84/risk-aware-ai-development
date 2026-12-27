@@ -116,14 +116,24 @@ describe("NewAnalysisForm security-reviewer choice (Phase P2)", () => {
     expect(body.message).toContain("billing webhook");
   });
 
-  it("shows the self option disabled for developers with the reason", async () => {
+  it("enables the self option for developers (the owner's decision)", async () => {
+    const user = userEvent.setup();
+    render(<NewAnalysisForm canSelfReview currentUsername="dev1" onAnalyzed={() => undefined} />);
+    await user.type(screen.getByLabelText(/Requirement prompt/i), "Build a billing portal with webhooks.");
+    await user.click(screen.getByRole("button", { name: /Continue/i }));
+    const selfRadio = screen.getByRole("radio", { name: /I will handle approvals myself/i });
+    expect(selfRadio).not.toBeDisabled();
+    expect(screen.getByText(/You \(@dev1\) become the designated approver/i)).toBeInTheDocument();
+  });
+
+  it("disables the self option when canSelfReview is false, with the reason", async () => {
     const user = userEvent.setup();
     render(<NewAnalysisForm canSelfReview={false} currentUsername="dev1" onAnalyzed={() => undefined} />);
     await user.type(screen.getByLabelText(/Requirement prompt/i), "Build a billing portal with webhooks.");
     await user.click(screen.getByRole("button", { name: /Continue/i }));
     const selfRadio = screen.getByRole("radio", { name: /I will handle approvals myself/i });
     expect(selfRadio).toBeDisabled();
-    expect(screen.getByText(/Only security reviewers and admins can self-approve/i)).toBeInTheDocument();
+    expect(screen.getByText(/Self-approval is unavailable for this project/i)).toBeInTheDocument();
   });
 });
 
