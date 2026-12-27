@@ -47,4 +47,20 @@
   "observability": {
     "enabled": true,
   },
+  // Keep dashboard-set variables/secrets on deploy: without this, `wrangler
+  // deploy` would wipe vars/secrets configured in the Cloudflare dashboard
+  // that are not present in this file.
+  "keep_vars": true,
+  // Non-secret Worker vars (mirrors the Cloudflare dashboard). Secrets
+  // (OPENAI_API_KEY, DATABASE_URL, DIRECT_URL, NEXTAUTH_SECRET) are NOT
+  // listed here — set them with `wrangler secret put <NAME>` or the
+  // dashboard's Worker secrets.
+  "vars": {
+    "AI_PROVIDER": "kaya",
+    "AUTH_TRUST_HOST": "true",
+    "NEXTAUTH_URL": "https://risk-aware-ai-development.madcp84.workers.dev",
+    "NEXT_PUBLIC_APP_URL": "https://risk-aware-ai-development.madcp84.workers.dev",
+    "OPENAI_BASE_URL": "https://kayaai.ir/api",
+    "OPENAI_MODEL": "deepseek/deepseek-v4-flash",
+  },
 }
