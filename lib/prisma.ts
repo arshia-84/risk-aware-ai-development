@@ -16,12 +16,14 @@
 //     driver (@neondatabase/serverless) over HTTP/WebSocket — both available
 //     in Cloudflare Workers (with the `nodejs_compat` flag) and in
 //     Node >= 22 (global WebSocket) for local dev and the seed script.
-//   * The Worker build aliases the app's Prisma import to Prisma's generated
-//     `wasm.js` client entry instead of the default Node entry (which loads
-//     compiler WASM with fs.readFileSync). `configOverride` supplies both the
-//     WASM glue and bytes from Prisma's packaged JavaScript/base64 modules,
-//     and webpack enables async WASM handling; the Worker has no Node
-//     filesystem loader or bare unbundled `.wasm` dependency.
+//   * The client comes from the *new* `prisma-client` generator, which emits
+//     plain TypeScript into `src/generated/prisma` (see `prisma/schema.prisma`)
+//     instead of the legacy `node_modules/.prisma/client` package. Because
+//     that generated entry loads its Query Compiler WASM with
+//     `fs.readFileSync` (unavailable in Workers), `configOverride` supplies
+//     both the WASM glue and bytes from Prisma's packaged JavaScript/base64
+//     modules; the Worker has no Node filesystem loader or bare unbundled
+//     `.wasm` dependency.
 //   * The connection string comes from `DATABASE_URL` (the POOLED Neon
 //     endpoint). Migrations/introspection use the direct (unpooled) string
 //     via `directUrl = env("DIRECT_URL")` in the schema and are run locally
@@ -33,7 +35,11 @@
 // try/catch around this module (it throws synchronously on a missing URL,
 // and its failed dynamic import is caught by the caller).
 
-import { PrismaClient, type Prisma } from "@prisma/client";
+// The application's Prisma client is the generated client from the new
+// `prisma-client` generator (output: `src/generated/prisma`, see
+// `prisma/schema.prisma`) — NOT the legacy `@prisma/client` namespace, which
+// no longer carries the generated types.
+import { PrismaClient } from "@/generated/prisma/client";
 import { PrismaNeon } from "@prisma/adapter-neon";
 // The Query Compiler WASM for PostgreSQL, embedded as base64 by
 // @prisma/client itself (the same module its edge runtime uses). Importing
@@ -43,13 +49,22 @@ import { wasm as queryCompilerWasmBase64 } from "@prisma/client/runtime/query_co
 /** The application-wide Prisma client type (generated, engine-free). */
 export type AppPrismaClient = PrismaClient;
 
+/**
+ * Constructor options of the generated `PrismaClient`. Prisma's new
+ * `prisma-client` generator does not re-export `PrismaClientOptions` as a
+ * standalone type from the client entry (and the legacy
+ * `Prisma.PrismaClientOptions` namespace member is gone), so derive it from
+ * the client constructor itself. This stays correct across generator updates.
+ */
+export type AppPrismaClientOptions = NonNullable<ConstructorParameters<typeof PrismaClient>[0]>;
+
 const clients = new Map<string, PrismaClient>();
 
 /**
  * Structural subset of the generated client's internal config — only the
  * `compilerWasm` loader slots we override. (`configOverride` is typed in
- * the runtime's `PrismaClientOptions`, but @prisma/client's generated
- * options type omits `__internal`, so the options object is cast below.)
+ * the runtime's `PrismaClientOptions`, but the generated client's public
+ * option type omits `__internal`, so the options object is cast below.)
  */
 type GeneratedClientConfig = {
   compilerWasm?: {
@@ -120,7 +135,7 @@ export function createPrismaClient(connectionString: string): AppPrismaClient {
   // generated client config (typed in the runtime options). We use it to
   // swap the Query Compiler WASM loader for the embedded-base64 one — see
   // the module header. The `as unknown as` cast is needed because the
-  // generated `PrismaClientOptions` type does not declare `__internal`.
+  // generated client's option type does not declare `__internal`.
   const options = {
     adapter,
     __internal: {
@@ -133,7 +148,7 @@ export function createPrismaClient(connectionString: string): AppPrismaClient {
       }),
     },
   };
-  return new PrismaClient(options as unknown as Prisma.PrismaClientOptions);
+  return new PrismaClient(options as unknown as AppPrismaClientOptions);
 }
 
 /**

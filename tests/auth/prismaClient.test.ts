@@ -1,8 +1,9 @@
 // Centralized Prisma factory (lib/prisma.ts) with `@prisma/adapter-neon` and
-// `@prisma/client` mocked out: the sandbox cannot reach Neon and none is
-// needed — adapter construction, client caching, and missing-URL errors are
-// fully observable through the mocks. This is the module every production
-// PrismaClient creation now flows through (Cloudflare Workers compatibility).
+// the generated Prisma client (`@/generated/prisma/client`) mocked out: the
+// sandbox cannot reach Neon and none is needed — adapter construction, client
+// caching, and missing-URL errors are fully observable through the mocks. This
+// is the module every production PrismaClient creation now flows through
+// (Cloudflare Workers compatibility).
 
 import fs from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,7 @@ vi.mock("@prisma/adapter-neon", () => ({
   }),
 }));
 
-vi.mock("@prisma/client", () => ({
+vi.mock("@/generated/prisma/client", () => ({
   PrismaClient: vi.fn(function (
     this: { options?: unknown; $disconnect?: unknown; $queryRawUnsafe?: unknown },
     options: unknown,
@@ -41,7 +42,7 @@ vi.mock("@prisma/client/runtime/query_compiler_bg.postgresql.wasm-base64.mjs", (
 }));
 
 import { PrismaNeon } from "@prisma/adapter-neon";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "@/generated/prisma/client";
 import { createPrismaClient, disconnectPrismaClient, getPrismaClient } from "@lib/prisma";
 
 const neonSpy = vi.mocked(PrismaNeon);

@@ -1,4 +1,3 @@
-import path from "node:path";
 import type { NextConfig } from "next";
 
 // Security headers (Phase 5 hardening; CSP tightened in finalization after
@@ -45,17 +44,17 @@ const nextConfig: NextConfig = {
   // reads the standard build output) and Vercel ignores the setting; it
   // does not affect `next dev`.
   output: "standalone",
-  // OpenNext builds the app's server bundle before adapting it to workerd.
-  // Point server builds at Prisma's generated WASM client entry. That entry
-  // uses Prisma's client engine (driver-adapter compatible) and never the
-  // default fs-backed Node loader, including when Cloudflare runs its own
-  // configured `opennextjs-cloudflare build` command directly.
+  // Prisma's client now comes from the new `prisma-client` generator, which
+  // emits TypeScript into `src/generated/prisma` (see prisma/schema.prisma)
+  // and imports Prisma's Workers-compatible WASM Query Compiler runtime
+  // (`@prisma/client/runtime/wasm-compiler-edge`) directly. There is no
+  // legacy `node_modules/.prisma/client` entry to remap any more; the app
+  // never imports the bare `@prisma/client` package. Server builds only need
+  // async WASM handling for the generated client's `query_compiler_bg.wasm`
+  // import (lib/prisma.ts additionally swaps that loader for an embedded
+  // base64 module at runtime — see its module header).
   webpack(config, { isServer, nextRuntime }) {
     if (isServer && nextRuntime !== "edge") {
-      config.resolve.alias["@prisma/client$"] = path.resolve(
-        process.cwd(),
-        "node_modules/.prisma/client/wasm.js",
-      );
       config.experiments = {
         ...config.experiments,
         asyncWebAssembly: true,
@@ -71,9 +70,10 @@ const nextConfig: NextConfig = {
   // it is pure JavaScript and must be bundled into the Worker — there is
   // no native engine binary to load.
   serverExternalPackages: ["ioredis"],
-  // Prisma's generated package normally stays external in Next builds. Force
-  // its app import through webpack so the Worker-only WASM alias above is
-  // applied rather than deferring resolution to Node at runtime.
+  // The generated client imports Prisma's runtime package (`@prisma/client`)
+  // for its WASM Query Compiler; transpile it so those modules are bundled by
+  // webpack instead of being deferred to Node resolution at runtime (which
+  // does not exist in the Workers runtime).
   transpilePackages: ["@prisma/client"],
   async headers() {
     return [
