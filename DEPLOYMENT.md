@@ -95,25 +95,35 @@ runs on the Edge runtime, as before.) The Prisma client still has to be
 Workers-compatible (see `lib/prisma.ts`), because `nodejs_compat` does
 not conjure a filesystem or native binaries:
 
-* `prisma/schema.prisma` sets `engineType = "client"` — the generated client
-  is pure JavaScript (WASM query compiler), no Rust engine binary. The default
-  binary engine cannot run in Workers; that was the root cause of
-  signup failing with "Account storage is unavailable" and login returning
-  HTTP 500, compounded by Auth.js rejecting the forwarded host
-  (`UntrustedHost`) when host trust was off in production.
-* The generated default Node entry point loads the Query Compiler WASM with
+* `prisma/schema.prisma` uses the new `prisma-client` generator with
+  `runtime = "cloudflare"`, `engineType = "client"` and
+  `output = "../src/generated/prisma"` — the generated client is TypeScript in
+  the repo (git-ignored, produced by `prisma generate`) and pure JavaScript at
+  runtime (WASM query compiler), with no Rust engine binary. The default
+  binary engine cannot run in Workers; that was the root cause of signup
+  failing with "Account storage is unavailable" and login returning HTTP 500,
+  compounded by Auth.js rejecting the forwarded host (`UntrustedHost`) when
+  host trust was off in production.
+* Application code imports the client from `@/generated/prisma/client`
+  (`lib/prisma.ts` is the only construction site) — not from the legacy
+  `@prisma/client` package, which no longer carries the generated types.
+  The generated entry point loads the Query Compiler WASM with
   `fs.readFileSync(query_compiler_bg.wasm)`, which throws
   `[unenv] fs.readFileSync is not implemented yet!` on the first query in
-  Workers (signup hit this). The Next server bundler aliases the application
-  import to Prisma's generated `node_modules/.prisma/client/wasm.js` entry and
-  enables webpack's async WebAssembly support. This is Prisma's client-engine
-  WASM runtime, compatible with the Neon driver adapter (unlike `/edge`, which does
-  not accept driver adapters. `lib/prisma.ts` then uses Prisma's
-  `configOverride` to provide its packaged JS glue and base64 WASM module
-  directly, so no filesystem loader or bare `.wasm` asset is required. Unit coverage
-  exercises the Worker `SELECT 1` probe with `fs.readFileSync` configured to
-  throw, and the OpenNext bundle is audited for the generated Node fs-loader
-  signatures. Keep both the generated-WASM alias and the override.
+  Workers (signup hit this), and Next's server build enables webpack's async
+  WebAssembly support for the generated client's `?module` WASM import. This
+  is Prisma's client-engine WASM runtime, compatible with the Neon driver
+  adapter (unlike `/edge`, which does not accept driver adapters).
+  `lib/prisma.ts` then uses Prisma's `configOverride` to provide its packaged
+  JS glue and base64 WASM module directly, so no filesystem loader or bare
+  `.wasm` asset is required. Unit coverage exercises the Worker `SELECT 1`
+  probe with `fs.readFileSync` configured to throw, and the OpenNext bundle is
+  audited for the generated Node fs-loader signatures. Keep the override.
+* Prisma types (including the client constructor options) come from the
+  generated client; `lib/prisma.ts` derives the options type with
+  `ConstructorParameters<typeof PrismaClient>[0]`. Do not reintroduce
+  `Prisma.PrismaClientOptions` from `@prisma/client` — that member no longer
+  exists and fails the build.
 * The one shared client (`lib/prisma.ts`) is the only `PrismaClient`
   construction site in the codebase; it uses `@prisma/adapter-neon` +
   `@neondatabase/serverless` with the **pooled** `DATABASE_URL`.
@@ -175,10 +185,10 @@ deploying, build first and run `npx wrangler dev`.
 | Node.js version | 22 (set `NODE_VERSION=22` as a build env var) |
 
 `prisma generate` MUST have run before the adapter build so the generated
-client exists in `node_modules`; it needs no engine downloads (client
-engine — pure JS/WASM). If you use Workers Builds (git integration)
-instead of deploying from your machine, configure it with the same build
-and deploy commands above.
+client exists in `src/generated/prisma` (git-ignored — `npm run build:worker`
+generates it first; `next build`/`tsc` alone fail on a fresh clone without it).
+If you use Workers Builds (git integration) instead of deploying from your
+machine, configure it with the same build and deploy commands above.
 
 ### Environment variables / secrets on Cloudflare Workers
 
