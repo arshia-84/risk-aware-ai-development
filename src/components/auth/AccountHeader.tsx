@@ -8,8 +8,9 @@ import React, { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChevronDown, Inbox, LayoutDashboard, PlusCircle, Settings, ShieldAlert } from "lucide-react";
+import { ChevronDown, HelpCircle, Inbox, LayoutDashboard, PlusCircle, Settings, ShieldAlert } from "lucide-react";
 import { SignOutButton } from "./SignOutButton";
+import { openGuide } from "@/components/guide/guideEvents";
 
 const ROLE_LABEL: Record<string, string> = {
   developer: "Developer",
@@ -131,6 +132,16 @@ export function AccountHeader() {
           <Settings className="h-3.5 w-3.5" aria-hidden />
           Settings
         </Link>
+        <button
+          type="button"
+          onClick={openGuide}
+          aria-label="Help & guide"
+          data-testid="header-help-button"
+          className={navLinkClass(false)}
+        >
+          <HelpCircle className="h-3.5 w-3.5" aria-hidden />
+          <span className="hidden sm:inline">Help</span>
+        </button>
 
         <div className="relative ml-1">
           <button
